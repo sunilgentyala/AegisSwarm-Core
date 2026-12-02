@@ -39,8 +39,8 @@ func (v *GoalVerifier) VerifyAction(agentID, proposedAction string) error {
 
 // DefaultGoals provides conservative goal keyword sets for the manifest agents.
 var DefaultGoals = map[string][]string{
-	"orchestrator-alpha":    {"orchestrat", "coordinat", "delegat", "route", "assign"},
-	"coder-agent-beta":      {"code", "write", "generate", "implement", "refactor", "test"},
+	"orchestrator-alpha":     {"orchestrat", "coordinat", "delegat", "route", "assign"},
+	"coder-agent-beta":       {"code", "write", "generate", "implement", "refactor", "test"},
 	"compliance-agent-gamma": {"audit", "report", "compliance", "check", "validate", "review"},
-	"data-writer-delta":     {"insert", "update", "write", "database", "record", "persist"},
+	"data-writer-delta":      {"insert", "update", "write", "database", "record", "persist"},
 }

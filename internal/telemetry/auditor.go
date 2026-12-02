@@ -22,21 +22,21 @@ import (
 
 // AuditRecord is the structured, tamper-evident log entry for every tool call.
 type AuditRecord struct {
-	Timestamp   string          `json:"timestamp"`
-	AgentID     string          `json:"agent_id"`
-	SessionID   string          `json:"session_id"`
-	ToolID      string          `json:"tool_id"`
-	Decision    string          `json:"decision"` // "allow", "deny", "escalate"
-	RiskScore   float64         `json:"risk_score"`
-	Payload     json.RawMessage `json:"payload_hash"` // SHA-256 of the original payload
-	HMAC        string          `json:"hmac"`
+	Timestamp string          `json:"timestamp"`
+	AgentID   string          `json:"agent_id"`
+	SessionID string          `json:"session_id"`
+	ToolID    string          `json:"tool_id"`
+	Decision  string          `json:"decision"` // "allow", "deny", "escalate"
+	RiskScore float64         `json:"risk_score"`
+	Payload   json.RawMessage `json:"payload_hash"` // SHA-256 of the original payload
+	HMAC      string          `json:"hmac"`
 }
 
 // Auditor writes HMAC-signed audit records to a structured log and
 // publishes OpenTelemetry spans for every tool invocation.
 type Auditor struct {
-	logger    *zap.Logger
-	hmacKey   []byte
+	logger  *zap.Logger
+	hmacKey []byte
 }
 
 // NewAuditor constructs an Auditor using the AEGIS_AUDIT_KEY env variable
