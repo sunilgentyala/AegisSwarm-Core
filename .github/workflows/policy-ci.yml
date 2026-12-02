@@ -47,6 +47,9 @@ jobs:
       - name: Download dependencies
         run: go mod download
 
+      - name: Vet and format check
+        run: make lint
+
       - name: Run integration tests
         run: go test ./tests/... -v -count=1 -timeout 60s
 

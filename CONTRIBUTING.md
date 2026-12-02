@@ -16,14 +16,18 @@ You'll also want:
 - [SPIRE](https://spiffe.io/docs/latest/spire-about/spire-concepts/) running locally if you're touching `internal/identity/`
 - [OPA](https://www.openpolicyagent.org/docs/latest/#running-opa) if you're touching `policies/`
 
-Run the test suite before and after your change:
+Run the checks before and after your change. `make help` lists every target:
 
 ```bash
-go test ./tests/... -v
-go test ./tests/vulnerability_simulation/... -v
-opa check policies/
-opa test policies/ -v
+make test     # go test ./... (guardrails, identity, execution, integration, vulnerability simulation)
+make vet      # go vet ./...
+make policy   # opa fmt, opa check and opa test on policies/ (needs the opa binary)
+make lint     # go vet plus a gofmt check
+make vuln     # govulncheck on dependencies and the standard library
+make check    # all of the above, same as CI
 ```
+
+`make` needs GNU Make (on Windows, `winget install GnuWin32.Make` or use `mingw32-make`). `make policy` and `make check` also need [OPA](https://www.openpolicyagent.org/docs/latest/#running-opa) on your `PATH`, or `OPA=/path/to/opa`. The underlying commands still work on their own if you prefer them, for example `go test ./tests/... -v`.
 
 ---
 
@@ -45,7 +49,7 @@ Check the [issues](https://github.com/sunilgentyala/AegisSwarm-Core/issues) labe
 - New guardrail behavior ships with a test in `tests/` or `tests/vulnerability_simulation/`
 - New Rego policies pass `opa check` and include a corresponding `opa test` case
 - Reference the specific OWASP Agentic Top 10 ID (ASI01-ASI05) or CSA ATF pillar your change addresses, if applicable
-- `go vet ./...` and `gofmt -l .` come back clean
+- `make lint` comes back clean (`go vet ./...` and `gofmt -l .`)
 
 ---
 
