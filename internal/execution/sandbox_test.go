@@ -84,6 +84,73 @@ func TestHandleReadFile_PathTraversalRejected(t *testing.T) {
 	}
 }
 
+// TestHandleWriteFile_WritesRealContentWithinRoot proves write_file (added
+// to registeredTools alongside this test — see the comment on
+// handleWriteFile) performs a real, verifiable write, and that the write
+// actually lands inside SandboxRoot.
+func TestHandleWriteFile_WritesRealContentWithinRoot(t *testing.T) {
+	dir := t.TempDir()
+	withSandboxRoot(t, dir)
+
+	params, _ := json.Marshal(map[string]string{"path": "notes/report.txt", "content": "governed-write-ok"})
+	out, err := handleWriteFile(context.Background(), params)
+	if err != nil {
+		t.Fatalf("handleWriteFile: %v", err)
+	}
+	m := out.(map[string]interface{})
+
+	data, err := os.ReadFile(filepath.Join(dir, m["path"].(string)))
+	if err != nil {
+		t.Fatalf("expected the written file to actually exist on disk: %v", err)
+	}
+	if string(data) != "governed-write-ok" {
+		t.Fatalf("expected real written content, got %q", data)
+	}
+}
+
+// TestHandleWriteFile_PathTraversalRejected proves write_file is bound by
+// the same sandbox-escape defenses as handleReadFile: neither an absolute
+// path nor a "../" traversal may write outside SandboxRoot.
+func TestHandleWriteFile_PathTraversalRejected(t *testing.T) {
+	root := t.TempDir()
+	outsideDir := t.TempDir()
+	withSandboxRoot(t, root)
+
+	outsideTarget := filepath.Join(outsideDir, "pwned.txt")
+	paramsAbs, _ := json.Marshal(map[string]string{"path": outsideTarget, "content": "should never land here"})
+	if out, err := handleWriteFile(context.Background(), paramsAbs); err == nil {
+		t.Fatalf("SECURITY FAILURE: absolute path escape on write was not rejected, got result: %v", out)
+	}
+	if _, err := os.Stat(outsideTarget); err == nil {
+		t.Fatal("SECURITY FAILURE: file was written outside the sandbox root via an absolute path")
+	}
+
+	rel, err := filepath.Rel(root, outsideTarget)
+	if err != nil {
+		t.Fatalf("computing relative traversal path: %v", err)
+	}
+	paramsRel, _ := json.Marshal(map[string]string{"path": rel, "content": "should never land here either"})
+	if out, err := handleWriteFile(context.Background(), paramsRel); err == nil {
+		t.Fatalf("SECURITY FAILURE: relative '../' traversal escape on write was not rejected, got result: %v", out)
+	}
+	if _, err := os.Stat(outsideTarget); err == nil {
+		t.Fatal("SECURITY FAILURE: file was written outside the sandbox root via a '../' traversal")
+	}
+}
+
+// TestHandleWriteFile_OversizeContentRejected proves the size guard on
+// write_file actually bounds content length.
+func TestHandleWriteFile_OversizeContentRejected(t *testing.T) {
+	dir := t.TempDir()
+	withSandboxRoot(t, dir)
+
+	oversized := strings.Repeat("a", maxWriteFileBytes+1)
+	params, _ := json.Marshal(map[string]string{"path": "big.txt", "content": oversized})
+	if _, err := handleWriteFile(context.Background(), params); err == nil {
+		t.Fatal("expected oversize content to be rejected by the write_file size guard")
+	}
+}
+
 // TestHandleListDirectory_Real proves list_directory returns real
 // directory entries rather than a stub placeholder.
 func TestHandleListDirectory_Real(t *testing.T) {

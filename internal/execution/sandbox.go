@@ -131,10 +131,54 @@ type toolHandler func(ctx context.Context, params json.RawMessage) (interface{},
 // Adding execute_shell or delete_resource here is intentionally blocked.
 var registeredTools = map[string]toolHandler{
 	"read_file":       handleReadFile,
+	"write_file":      handleWriteFile,
 	"list_directory":  handleListDirectory,
 	"query_audit_log": handleQueryAuditLog,
 	"generate_report": handleGenerateReport,
 	"run_tests":       handleRunTests,
+}
+
+// maxWriteFileBytes bounds a single write_file call so a misbehaving or
+// compromised agent cannot exhaust disk via the sandbox.
+const maxWriteFileBytes = 10 * 1024 * 1024 // 10 MiB
+
+// handleWriteFile writes real content to a file within SandboxRoot. It was
+// previously listed in configs/agents_manifest.json (coder-agent-beta's
+// allowed_tools), configs/tool_scopes.json (c_impact 0.5) and
+// policies/autonomy_tiers.rego (tier2_tools) as an approved tool — every
+// governance layer (allow-list, OPA, risk scoring, human escalation) would
+// clear a write_file request, but RunInSandboxWithTimeout would then reject
+// it with "unregistered tool", because no handler existed here. Fixed by
+// adding one that mirrors handleReadFile's path-traversal defenses exactly.
+func handleWriteFile(ctx context.Context, params json.RawMessage) (interface{}, error) {
+	var p struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return nil, fmt.Errorf("write_file: invalid params: %w", err)
+	}
+	if len(p.Content) > maxWriteFileBytes {
+		return nil, fmt.Errorf("write_file: content exceeds %d byte limit", maxWriteFileBytes)
+	}
+
+	full, err := resolveInSandbox(SandboxRoot, p.Path)
+	if err != nil {
+		return nil, fmt.Errorf("write_file: %w", err)
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		return nil, fmt.Errorf("write_file: %w", err)
+	}
+	if err := os.WriteFile(full, []byte(p.Content), 0o644); err != nil {
+		return nil, fmt.Errorf("write_file: %w", err)
+	}
+
+	return map[string]interface{}{"path": p.Path, "bytes_written": len(p.Content)}, nil
 }
 
 // handleReadFile reads a real file from within SandboxRoot and returns its

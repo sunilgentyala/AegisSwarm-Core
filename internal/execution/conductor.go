@@ -16,6 +16,7 @@ import (
 
 	"github.com/sunilgentyala/aegisswarm-core/internal/guardrails"
 	"github.com/sunilgentyala/aegisswarm-core/internal/identity"
+	"github.com/sunilgentyala/aegisswarm-core/internal/telemetry"
 )
 
 // ToolRequest represents an agent's intention to invoke an external tool.
@@ -58,6 +59,7 @@ type Conductor struct {
 	logger          *zap.Logger
 	approvals       *ApprovalGate
 	approvalTimeout time.Duration
+	auditor         *telemetry.Auditor
 }
 
 // NewConductor reads the agent manifest and wires up the runtime.
@@ -88,7 +90,17 @@ func NewConductor(manifestPath string, idMgr *identity.SPIFFEManager, gr *guardr
 		guardrails:      gr,
 		logger:          logger,
 		approvalTimeout: 5 * time.Minute,
+		auditor:         telemetry.NewAuditor(),
 	}, nil
+}
+
+// SetAuditor overrides the default Auditor (see telemetry.NewAuditor),
+// primarily so tests and deployments that source the HMAC key from a KMS
+// can inject their own instance instead of relying on AEGIS_AUDIT_KEY.
+func (c *Conductor) SetAuditor(a *telemetry.Auditor) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.auditor = a
 }
 
 // SetApprovalGate wires the cryptographic human-approval mechanism used by
@@ -138,6 +150,7 @@ func (c *Conductor) ExecuteTool(ctx context.Context, req ToolRequest) (*ToolResp
 		c.logger.Warn("tool blocked by allow-list",
 			zap.String("agent", req.AgentID),
 			zap.String("tool", req.ToolID))
+		c.record(req, "deny", 0)
 		return &ToolResponse{ToolID: req.ToolID, Error: "tool not in agent allow-list"}, nil
 	}
 
@@ -159,6 +172,7 @@ func (c *Conductor) ExecuteTool(ctx context.Context, req ToolRequest) (*ToolResp
 			zap.String("agent", req.AgentID),
 			zap.String("tool", req.ToolID),
 			zap.String("reason", reason))
+		c.record(req, "deny", 0)
 		return &ToolResponse{ToolID: req.ToolID, Error: reason}, nil
 	}
 
@@ -173,6 +187,7 @@ func (c *Conductor) ExecuteTool(ctx context.Context, req ToolRequest) (*ToolResp
 		zap.Float64("c_impact", cImpact),
 		zap.Float64("p_conf", req.Confidence),
 		zap.Float64("rs", rs))
+	telemetry.RiskScoreHistogram.WithLabelValues(req.AgentID, req.ToolID).Observe(rs)
 
 	// Escalate to human operator if Rs breaches the agent's configured threshold
 	if rs >= cfg.EscalationThreshold {
@@ -180,7 +195,9 @@ func (c *Conductor) ExecuteTool(ctx context.Context, req ToolRequest) (*ToolResp
 			zap.String("agent", req.AgentID),
 			zap.Float64("rs", rs),
 			zap.Float64("threshold", cfg.EscalationThreshold))
+		telemetry.EscalationTotal.WithLabelValues(req.AgentID).Inc()
 		if err := c.requestHumanApproval(ctx, req, rs); err != nil {
+			c.record(req, "escalate_denied", rs)
 			return &ToolResponse{
 				ToolID:    req.ToolID,
 				Error:     fmt.Sprintf("escalation approval failed: %v", err),
@@ -189,7 +206,24 @@ func (c *Conductor) ExecuteTool(ctx context.Context, req ToolRequest) (*ToolResp
 		}
 	}
 
+	c.record(req, "allow", rs)
 	return c.dispatch(ctx, req)
+}
+
+// record writes an HMAC-signed audit entry and increments the
+// aegisswarm_tool_calls_total Prometheus counter for this decision. It is
+// the single place ExecuteTool's outcomes reach the audit trail and metrics
+// the README describes ("Built for audit from day one"), which previously
+// existed only as unused code in internal/telemetry — Conductor never
+// called either of them.
+func (c *Conductor) record(req ToolRequest, decision string, riskScore float64) {
+	c.mu.RLock()
+	auditor := c.auditor
+	c.mu.RUnlock()
+	if auditor != nil {
+		auditor.WriteRecord(req.AgentID, "", req.ToolID, decision, riskScore, req.Parameters)
+	}
+	telemetry.ToolCallsTotal.WithLabelValues(req.AgentID, req.ToolID, decision).Inc()
 }
 
 // dispatch routes the validated request to the sandboxed tool executor.
