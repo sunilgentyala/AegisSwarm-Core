@@ -24,19 +24,24 @@ sequenceDiagram
         ID-->>Peer: Reject the connection (fail closed)
     end
 
-    Peer->>C: ExecuteTool(ToolRequest{agent_id, tool_id, parameters, confidence})
+    ID-->>C: AuthenticatedContext carries the verified agent ID
+    Peer->>C: ExecuteTool(ctx, ToolRequest{agent_id, tool_id, parameters, confidence, tokens, intent})
     C->>C: Look up the agent in agents_manifest.json
+    alt No verified identity, or agent_id differs from it
+        C->>T: record(decision = "deny")
+        C-->>Peer: ToolResponse{error}
+    end
     C->>C: Check denied_tools, then allowed_tools
     alt Tool not on the agent's allow-list
         C->>T: record(decision = "deny")
         C-->>Peer: ToolResponse{error: "tool not in agent allow-list"}
     end
-    C->>C: Check that confidence is a number from 0 to 1<br/>(anything else is denied before scoring)
+    C->>C: Check that confidence is a number from 0 to 1<br/>and that the intent matches the agent's goals
 
     Note over C,OPA: Ingestion and guardrails: dual-stage evaluation
     C->>G: Evaluate(EvalInput{agent_id, tool_id, tier, payload})
     G->>G: Stage 1: regex injection screen on the raw payload
-    G->>G: Look up the tool in tool_scopes.json<br/>(unknown or globally blocked tools are denied)
+    G->>G: Look up the tool in tool_scopes.json: deny unknown or<br/>blocked tools, tiers outside allowed_tiers, internal URLs
     G->>OPA: Stage 2: query data.aegisswarm.guardrail.decision
     OPA-->>G: {allow, reason}
     G-->>C: EvalDecision{allow, reason, c_impact}
@@ -45,9 +50,10 @@ sequenceDiagram
         C-->>Peer: ToolResponse{error: reason}
     end
 
+    C->>C: Check the tool's rate limit and the agent's<br/>session TTL and token budget
     Note over C,Op: Escalation: Rs = C_impact x (1 - P_conf)
-    C->>C: Compute Rs and observe it in the risk score histogram
-    alt Rs >= the agent's escalation_threshold
+    C->>C: Cap P_conf at max_confidence, compute Rs,<br/>check the mandatory approval rules
+    alt Rs >= escalation_threshold, or approval is mandatory
         C->>T: escalation_total++
         C->>AG: Await(PendingApproval) blocks this request
         Op->>AG: Submit(ApprovalToken signed with the operator's ed25519 key)
@@ -72,11 +78,11 @@ sequenceDiagram
 
 ## Reading the diagram
 
-**Identity.** `SPIFFEManager.ValidatePeer` (`internal/identity/spiffe.go`) verifies a peer certificate when one agent connects to another. In this reference implementation it is a library call for the transport layer to make during the mTLS handshake. `Conductor.ExecuteTool` itself trusts the `agent_id` field it is given, so a production deployment has to bind that field to the verified SPIFFE ID before the request reaches the Conductor.
+**Identity.** The transport calls `SPIFFEManager.AuthenticatedContext` (`internal/identity/spiffe.go`) with the peer certificate from the mTLS handshake. It verifies the chain and attaches the agent ID from the SPIFFE path to the context. `Conductor.ExecuteTool` denies a request with no verified identity, or whose `agent_id` differs from it.
 
-**Ingestion and guardrails.** `GuardrailEngine.Evaluate` (`internal/guardrails/injection_filter.go`) runs the regex injection screen first, then the tool scope lookup, then the OPA query. Any one of them can deny the request. The PII/PHI tokenization described in the README is not implemented in this repository yet.
+**Ingestion and guardrails.** `GuardrailEngine.Evaluate` (`internal/guardrails/injection_filter.go`) runs the injection screen on the raw and the normalized payload, then the tool scope checks, then the OPA query. Any one of them can deny the request. PII/PHI tokenization is planned and not implemented yet.
 
-**Escalation.** `Conductor.requestHumanApproval` (`internal/execution/conductor.go`) blocks on `ApprovalGate.Await` (`internal/execution/approval.go`). Only a token whose ed25519 signature verifies against the operator key configured with `--operator-pubkey` unblocks it. With no approval gate configured, every escalation is denied straight away.
+**Escalation.** Approval is mandatory, whatever Rs is, when the tool's `requires_approval_above_tier` is below the agent's tier, when the agent's `require_human_approval_for` names the tool or its category, or when the tool runs sandbox code and the agent can also write to the sandbox. `Conductor.requestHumanApproval` (`internal/execution/conductor.go`) blocks on `ApprovalGate.Await` (`internal/execution/approval.go`). Only a token whose ed25519 signature verifies against the operator key configured with `--operator-pubkey` unblocks it. With no approval gate configured, every escalation is denied straight away.
 
 **Execution.** `RunInSandboxWithTimeout` (`internal/execution/sandbox.go`) dispatches only to registered handlers and cancels any handler that outlives its time budget. For `run_tests`, the `go test` process is killed on timeout.
 

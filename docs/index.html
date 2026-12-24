@@ -204,11 +204,11 @@
     <div class="grid">
       <div class="card">
         <h3>1. Aegis Data Ingestion Gateway</h3>
-        <p>PII/PHI tokenization and a dual-stage semantic classifier screen every input before it reaches an agent's context window, the primary defense against indirect prompt injection (OWASP ASI01).</p>
+        <p>A dual-stage screen (injection patterns on the payload as sent and after Unicode normalization, then OPA policy) checks every tool request, and an optional goal check matches each request's stated intent to the agent's role: the primary defense against indirect prompt injection (OWASP ASI01). <em>Planned:</em> PII/PHI tokenization and a model-based classifier stage.</p>
       </div>
       <div class="card">
         <h3>2. Cryptographic Identity Layer</h3>
-        <p>Short-lived X.509-SVID and JWT-SVID credentials via SPIFFE/SPIRE replace static API keys. Agent-to-agent calls require mutual TLS, closing off "Confused Deputy" escalation (OWASP ASI03).</p>
+        <p>Short-lived X.509-SVID credentials via SPIFFE/SPIRE replace static API keys, and every request is bound to the agent ID in the verified certificate. Agent-to-agent calls require mutual TLS, closing off "Confused Deputy" escalation (OWASP ASI03).</p>
         <p><em>Implemented today:</em> real X.509 chain verification against a configured CA trust bundle, plus SPIFFE URI SAN checking read out of the verified certificate; a self-signed or wrong-CA certificate with correct-looking URI text is rejected. <em>Documented integration point:</em> live SPIRE Workload API connectivity for rotating SVIDs; this reference implementation loads a static PEM trust bundle instead.</p>
       </div>
       <div class="card">
@@ -232,10 +232,10 @@
     <table>
       <thead><tr><th>Risk</th><th>AegisSwarm mitigation</th></tr></thead>
       <tbody>
-        <tr><td>ASI01: Agent Goal Hijack</td><td>Dual-stage injection filter + GoalVerifier semantic check</td></tr>
+        <tr><td>ASI01: Agent Goal Hijack</td><td>Dual-stage injection filter with Unicode normalization + GoalVerifier intent check</td></tr>
         <tr><td>ASI02: Tool Misuse &amp; Exploitation</td><td>OPA tier policies + globally blocked tool registry + sandbox</td></tr>
-        <tr><td>ASI03: Agent Identity &amp; Privilege Abuse</td><td>SPIFFE/SPIRE mTLS + JWT-SVID peer validation</td></tr>
-        <tr><td>ASI04: Resource Overconsumption</td><td>Per-session token budget + rate limiting per tool</td></tr>
+        <tr><td>ASI03: Agent Identity &amp; Privilege Abuse</td><td>SPIFFE X.509-SVID mTLS verification, with every request bound to the verified agent ID</td></tr>
+        <tr><td>ASI04: Resource Overconsumption</td><td>Per-session token budget and TTL + per-tool rate limiting</td></tr>
         <tr><td>ASI05: Supply Chain Compromise</td><td>OPA policy-as-code CI gate on every manifest change</td></tr>
       </tbody>
     </table>
