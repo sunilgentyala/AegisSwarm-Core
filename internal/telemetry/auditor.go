@@ -26,7 +26,7 @@ type AuditRecord struct {
 	AgentID   string          `json:"agent_id"`
 	SessionID string          `json:"session_id"`
 	ToolID    string          `json:"tool_id"`
-	Decision  string          `json:"decision"` // "allow", "deny", "escalate"
+	Decision  string          `json:"decision"` // "allow", "deny" or "escalate_denied"
 	RiskScore float64         `json:"risk_score"`
 	Payload   json.RawMessage `json:"payload_hash"` // SHA-256 of the original payload
 	HMAC      string          `json:"hmac"`
@@ -86,7 +86,7 @@ func (a *Auditor) WriteRecord(agentID, sessionID, toolID, decision string, riskS
 	)
 }
 
-// InitTracerProvider initialises an OTLP gRPC tracer provider.
+// InitTracerProvider initializes an OTLP gRPC tracer provider.
 func InitTracerProvider(ctx context.Context, otlpEndpoint, serviceName string) (*sdktrace.TracerProvider, error) {
 	exp, err := otlptracegrpc.New(ctx,
 		otlptracegrpc.WithEndpoint(otlpEndpoint),

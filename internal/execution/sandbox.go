@@ -16,8 +16,8 @@ const defaultSandboxTimeoutSeconds = 30
 // SandboxRoot is the single filesystem root that every sandboxed
 // filesystem-touching tool handler (read_file, list_directory,
 // generate_report, query_audit_log) is permitted to operate within. Any
-// caller-supplied path that would resolve outside this root — via an
-// absolute path, a "../" traversal, or a symlink that escapes it — is
+// caller-supplied path that would resolve outside this root (via an
+// absolute path, a "../" traversal, or a symlink that escapes it) is
 // rejected by resolveInSandbox before any I/O happens. It defaults to the
 // process working directory and can be pointed elsewhere with
 // AEGISSWARM_SANDBOX_ROOT for deployment-specific configuration.
@@ -46,7 +46,7 @@ func resolveSandboxRoot() string {
 // verifies the resolved absolute path is actually contained within root.
 // This is the real whitelist enforcement referenced throughout this file:
 // it rejects absolute paths outright, and rejects any relative path whose
-// lexical or symlink-resolved target lands outside root — not merely a
+// lexical or symlink-resolved target lands outside root, not merely a
 // path that happens to start with "/".
 func resolveInSandbox(root, rel string) (string, error) {
 	if rel == "" {
@@ -93,8 +93,8 @@ func RunInSandbox(ctx context.Context, toolID string, params json.RawMessage) (i
 // The handler runs in its own goroutine against a context derived from
 // timeout; if that context expires before the handler finishes, this
 // function returns a timeout error immediately rather than waiting for the
-// handler, and — for handlers that shell out via exec.CommandContext (see
-// handleRunTests) — the underlying OS process is actually killed, not just
+// handler. For handlers that shell out via exec.CommandContext (see
+// handleRunTests), the underlying OS process is actually killed, not just
 // abandoned.
 func RunInSandboxWithTimeout(ctx context.Context, toolID string, params json.RawMessage, timeout time.Duration) (interface{}, error) {
 	sandboxCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -102,7 +102,7 @@ func RunInSandboxWithTimeout(ctx context.Context, toolID string, params json.Raw
 
 	handler, ok := registeredTools[toolID]
 	if !ok {
-		return nil, fmt.Errorf("unregistered tool: %s — execution blocked", toolID)
+		return nil, fmt.Errorf("unregistered tool: %s; execution blocked", toolID)
 	}
 
 	resultCh := make(chan toolResult, 1)
@@ -142,14 +142,8 @@ var registeredTools = map[string]toolHandler{
 // compromised agent cannot exhaust disk via the sandbox.
 const maxWriteFileBytes = 10 * 1024 * 1024 // 10 MiB
 
-// handleWriteFile writes real content to a file within SandboxRoot. It was
-// previously listed in configs/agents_manifest.json (coder-agent-beta's
-// allowed_tools), configs/tool_scopes.json (c_impact 0.5) and
-// policies/autonomy_tiers.rego (tier2_tools) as an approved tool — every
-// governance layer (allow-list, OPA, risk scoring, human escalation) would
-// clear a write_file request, but RunInSandboxWithTimeout would then reject
-// it with "unregistered tool", because no handler existed here. Fixed by
-// adding one that mirrors handleReadFile's path-traversal defenses exactly.
+// handleWriteFile writes real content to a file within SandboxRoot. It
+// uses the same path-traversal defenses as handleReadFile.
 func handleWriteFile(ctx context.Context, params json.RawMessage) (interface{}, error) {
 	var p struct {
 		Path    string `json:"path"`
@@ -260,7 +254,7 @@ const auditLogRelativePath = "audit.log"
 
 // handleQueryAuditLog reads real entries from the JSON-lines audit log,
 // most-recent-last, optionally limited to the last N lines. If the log
-// does not exist yet, it returns an empty result rather than an error —
+// does not exist yet, it returns an empty result rather than an error:
 // that is a legitimate "no audit history yet" state, not a stub response.
 func handleQueryAuditLog(ctx context.Context, params json.RawMessage) (interface{}, error) {
 	var p struct {
@@ -346,7 +340,7 @@ func handleGenerateReport(ctx context.Context, params json.RawMessage) (interfac
 
 // handleRunTests actually runs `go test` for a whitelisted package path
 // under SandboxRoot via exec.CommandContext, so that when the sandbox
-// timeout fires, the real OS-level subprocess is killed — not just
+// timeout fires, the real OS-level subprocess is killed, not just
 // abandoned by an idle goroutine. This is the concrete realization of
 // "time-bounded... tool dispatch" claimed for the sandbox executor.
 func handleRunTests(ctx context.Context, params json.RawMessage) (interface{}, error) {

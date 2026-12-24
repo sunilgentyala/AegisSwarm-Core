@@ -28,7 +28,7 @@ const (
 // verification side: given a peer's X.509 certificate and a trust bundle
 // (which, in production, is exactly what the Workload API would supply),
 // it performs genuine certificate-chain verification and SPIFFE URI SAN
-// checking — not a string comparison of caller-asserted text.
+// checking, not a string comparison of caller-asserted text.
 type SPIFFEManager struct {
 	agentID     string
 	sessionID   string
@@ -39,7 +39,7 @@ type SPIFFEManager struct {
 // NewSPIFFEManager bootstraps identity for the given agent. trustBundle is
 // the set of CA certificates that a peer's X.509-SVID must chain to in
 // order to be accepted by ValidatePeer. Passing a nil trustBundle is
-// allowed but means ValidatePeer will fail closed for every peer — no
+// allowed but means ValidatePeer will fail closed for every peer: no
 // certificate will ever verify against an empty root pool, by design,
 // rather than falling back to any weaker check.
 func NewSPIFFEManager(_ context.Context, agentID string, trustBundle *x509.CertPool) (*SPIFFEManager, error) {
@@ -76,13 +76,9 @@ func (m *SPIFFEManager) SPIFFEUri() string {
 //  2. The certificate must carry exactly one URI SAN, it must parse as a
 //     spiffe:// URI, and its host must equal the expected trust domain.
 //
-// This replaces a previous implementation that took a caller-supplied
-// string and only compared its prefix against the expected trust domain
-// string — no certificate, no signature, no chain-of-trust check at all,
-// meaning any caller could claim any SPIFFE identity just by asserting the
-// text. Here, the identity claim (the URI SAN) is only trusted once it has
-// been read out of a certificate whose signature chain has been
-// cryptographically verified.
+// The identity claim (the URI SAN) is only trusted once it has been read
+// out of a certificate whose signature chain has been cryptographically
+// verified. A caller-asserted SPIFFE ID string is never enough on its own.
 func (m *SPIFFEManager) ValidatePeer(peerCert *x509.Certificate) error {
 	if peerCert == nil {
 		return fmt.Errorf("no peer certificate presented")

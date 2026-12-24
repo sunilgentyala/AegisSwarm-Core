@@ -4,7 +4,7 @@
 
 [![Policy CI](https://github.com/sunilgentyala/AegisSwarm-Core/actions/workflows/policy-ci.yml/badge.svg)](https://github.com/sunilgentyala/AegisSwarm-Core/actions/workflows/policy-ci.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
-[![Go Version](https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go&logoColor=white)](go.mod)
+[![Go Version](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](go.mod)
 [![CSA Published](https://img.shields.io/badge/Published%20by-CSA-red.svg)](https://cloudsecurityalliance.org/blog/2026/06/24/securing-the-swarm-governance-attack-surfaces-and-zero-trust-architectures-in-multi-agent-ai-environments)
 [![OWASP Agentic Top 10](https://img.shields.io/badge/OWASP-Agentic%20Top%2010%20Aligned-orange.svg)](#threat-coverage)
 [![NIST AI RMF](https://img.shields.io/badge/NIST-AI%20RMF%201.0-8b5cf6.svg)](#csa-alignment)
@@ -100,12 +100,12 @@ All incoming data passes through PII/PHI tokenization and a dual-stage semantic 
 ### 2. Cryptographic Identity Layer (Aegis-Identity)
 Every agent instance receives a short-lived X.509-SVID and JWT-SVID via [SPIFFE/SPIRE](https://spiffe.io/). Static API keys are eliminated. Agent-to-agent calls require mutual TLS handshakes, preventing the "Confused Deputy" privilege escalation pattern (OWASP ASI03).
 
-`internal/identity/spiffe.go`'s `SPIFFEManager.ValidatePeer` performs real X.509 verification: it checks the peer certificate's chain against a configured CA trust bundle (`crypto/x509.Certificate.Verify`) and then reads the SPIFFE URI out of the certificate's URI SAN, comparing it against the expected trust domain. A certificate with the right-looking `spiffe://` URI text but no valid signature chain — self-signed, or signed by an untrusted CA — is rejected; see `internal/identity/spiffe_test.go` for adversarial tests proving this. **Documented integration point, not implemented here:** speaking the SPIRE Workload API wire protocol to fetch rotating SVIDs and trust bundles over `SPIFFE_ENDPOINT_SOCKET` at runtime. This reference implementation loads a static PEM trust bundle (`--trust-bundle`) instead of that live socket; wiring in a real `go-spiffe` Workload API client is left as the production integration step. With no trust bundle configured, `ValidatePeer` fails closed for every peer rather than falling back to a weaker check.
+`internal/identity/spiffe.go`'s `SPIFFEManager.ValidatePeer` performs real X.509 verification: it checks the peer certificate's chain against a configured CA trust bundle (`crypto/x509.Certificate.Verify`) and then reads the SPIFFE URI out of the certificate's URI SAN, comparing it against the expected trust domain. A certificate with the right-looking `spiffe://` URI text but no valid signature chain (self-signed, or signed by an untrusted CA) is rejected; see `internal/identity/spiffe_test.go` for adversarial tests proving this. **Documented integration point, not implemented here:** speaking the SPIRE Workload API wire protocol to fetch rotating SVIDs and trust bundles over `SPIFFE_ENDPOINT_SOCKET` at runtime. This reference implementation loads a static PEM trust bundle (`--trust-bundle`) instead of that live socket; wiring in a real `go-spiffe` Workload API client is left as the production integration step. With no trust bundle configured, `ValidatePeer` fails closed for every peer rather than falling back to a weaker check.
 
 ### 3. OPA Guard Control
 Before any tool executes, the structured request payload is evaluated against Rego policies in [Open Policy Agent](https://www.openpolicyagent.org/). Policies enforce autonomy tiers, globally blocked tools (`execute_shell`, `external_transfer`), and network access controls.
 
-Once a request clears policy, `internal/execution/sandbox.go`'s `RunInSandbox` dispatches it to a whitelisted handler (`read_file`, `list_directory`, `query_audit_log`, `generate_report`, `run_tests` — anything else, including `execute_shell`, is rejected because it was never registered). Every handler now does real, verifiable work instead of returning a placeholder status: `read_file`/`list_directory` perform real filesystem I/O confined to a sandbox root (`resolveInSandbox` rejects absolute paths, `../` traversal, and symlink escapes before touching disk); `generate_report` writes a real file under `<sandbox-root>/reports`; `query_audit_log` reads real JSON-lines entries from an audit log file; `run_tests` genuinely shells out to `go test` via `exec.CommandContext`. The time budget is real too — `RunInSandboxWithTimeout` derives a `context.WithTimeout` that is passed all the way down, so a handler that runs long is raced against that deadline, and for `run_tests` the underlying OS process is actually killed on timeout, not just abandoned. See `internal/execution/sandbox_test.go` for tests proving a path-traversal read is rejected, a whitelisted read returns real content, and a slow handler (including a real `go test` subprocess) is actually cancelled.
+Once a request clears policy, `internal/execution/sandbox.go`'s `RunInSandbox` dispatches it to a whitelisted handler (`read_file`, `write_file`, `list_directory`, `query_audit_log`, `generate_report` or `run_tests`). Anything else, including `execute_shell`, is rejected because it was never registered. Every handler does real, verifiable work: `read_file`, `write_file` and `list_directory` perform real filesystem I/O confined to a sandbox root (`resolveInSandbox` rejects absolute paths, `../` traversal, and symlink escapes before touching disk); `generate_report` writes a real file under `<sandbox-root>/reports`; `query_audit_log` reads real JSON-lines entries from an audit log file; `run_tests` genuinely shells out to `go test` via `exec.CommandContext`. The time budget is real too: `RunInSandboxWithTimeout` derives a `context.WithTimeout` that is passed all the way down, so a handler that runs long is raced against that deadline, and for `run_tests` the underlying OS process is actually killed on timeout, not just abandoned. See `internal/execution/sandbox_test.go` for tests proving a path-traversal read is rejected, a whitelisted read returns real content, and a slow handler (including a real `go test` subprocess) is actually cancelled.
 
 ### 4. Escalation and Human-in-the-Loop Runtime
 AegisSwarm computes a dynamic risk score for every proposed transaction:
@@ -116,9 +116,9 @@ Rs = C_impact × (1 − P_conf)
 
 Where `C_impact` is the configured critical cost of the target resource and `P_conf` is the agent's internal confidence score. If `Rs` exceeds the agent's configured threshold, execution freezes until an authenticated human operator provides cryptographic clearance.
 
-This is implemented in `internal/execution/approval.go`'s `ApprovalGate`. `Conductor.requestHumanApproval` blocks on `ApprovalGate.Await` and returns only when a matching `ApprovalToken` is submitted whose `ed25519` signature verifies against a configured operator public key (`crypto/ed25519`, not a string comparison) and which has not expired; a forged token (signed with the wrong key), an unsigned token, or no token at all all leave the caller blocked until the context deadline, at which point the action is denied — **fail closed**, not auto-approved. If no `ApprovalGate` is configured at all (e.g. `aegis-runtime` was started without `--operator-pubkey`), escalations are denied immediately rather than silently passing through. See `internal/execution/approval_test.go` for tests proving: (a) an escalated action stays blocked with no token submitted, (b) a token signed by a non-operator key is rejected and never unblocks execution, and (c) a token genuinely signed by the operator's private key does unblock it.
+This is implemented in `internal/execution/approval.go`'s `ApprovalGate`. `Conductor.requestHumanApproval` blocks on `ApprovalGate.Await` and returns only when a matching `ApprovalToken` is submitted whose `ed25519` signature verifies against a configured operator public key (`crypto/ed25519`, not a string comparison) and which has not expired; a forged token (signed with the wrong key), an unsigned token, or no token at all all leave the caller blocked until the context deadline, at which point the action is denied (**fail closed**, not auto-approved). If no `ApprovalGate` is configured at all (for example, `aegis-runtime` was started without `--operator-pubkey`), escalations are denied immediately rather than silently passing through. See `internal/execution/approval_test.go` for tests proving: (a) an escalated action stays blocked with no token submitted, (b) a token signed by a non-operator key is rejected and never unblocks execution, and (c) a token genuinely signed by the operator's private key does unblock it.
 
-**Documented integration point, not implemented here:** the transport that notifies an on-call human and carries their decision back into the process — a PagerDuty/ServiceNow webhook, a Slack interactive message, an internal approvals dashboard. Any of those can call `ApprovalGate.Submit` once an operator has authenticated and signed off; `ApprovalGate` does not care how the token physically arrived, only whether it cryptographically verifies. What this repository implements for real is the blocking wait and the signature verification, not the ITSM webhook itself.
+**Documented integration point, not implemented here:** the transport that notifies an on-call human and carries their decision back into the process: a PagerDuty/ServiceNow webhook, a Slack interactive message, an internal approvals dashboard. Any of those can call `ApprovalGate.Submit` once an operator has authenticated and signed off; `ApprovalGate` does not care how the token physically arrived, only whether it cryptographically verifies. What this repository implements for real is the blocking wait and the signature verification, not the ITSM webhook itself.
 
 ---
 
@@ -149,7 +149,7 @@ AegisSwarm-Core/
 │   └── tool_scopes.json            # RBAC mappings and C_impact values per tool
 ├── internal/
 │   ├── identity/
-│   │   ├── spiffe.go               # SPIFFE/SPIRE identity and JWT-SVID management
+│   │   ├── spiffe.go               # SPIFFE X.509-SVID peer verification
 │   │   └── session.go              # Short-lived session state and token budgets
 │   ├── execution/
 │   │   ├── conductor.go            # State graph orchestration + Rs risk scoring
@@ -162,22 +162,31 @@ AegisSwarm-Core/
 │       ├── auditor.go              # HMAC-signed audit records + OTel tracing
 │       └── metrics.go              # Prometheus metrics for all runtime events
 ├── policies/
-│   ├── autonomy_tiers.rego         # Tier-based tool access (Tier 1–4)
+│   ├── autonomy_tiers.rego         # Tier-based tool access (Tier 1 to 4)
 │   └── tool_access.rego            # Network access control (SSRF prevention)
+├── docs/
+│   ├── index.html                  # Project site (GitHub Pages)
+│   └── request-flow.md             # Sequence diagram of one tool request
 ├── tests/
 │   ├── vulnerability_simulation/
 │   │   └── goal_hijack_test.go     # ASI01, ASI02, ASI03 attack simulations
 │   └── integration_test.go         # Core guardrail integration tests
+├── CITATION.cff                    # Citation metadata
+├── CONTRIBUTING.md                 # Contributor guide
+├── SECURITY.md                     # How to report a vulnerability
+├── Makefile                        # make test, lint, policy, vuln, check
 ├── README.md
 └── go.mod
 ```
+
+Unit tests sit next to the code they cover (for example `internal/execution/sandbox_test.go`).
 
 ---
 
 ## Quick Start
 
 ### Prerequisites
-- Go 1.22+
+- Go 1.26+ (see `go.mod`)
 - [OPA](https://www.openpolicyagent.org/docs/latest/#running-opa) (for policy development)
 - OpenTelemetry collector (optional, for trace export)
 - A CA-signed X.509 trust bundle and an ed25519 operator keypair for the identity layer and the human-approval gate respectively (see `--trust-bundle` / `--operator-pubkey` below). A live [SPIRE](https://spiffe.io/docs/latest/spire-about/spire-concepts/) deployment is the production source for the former; connecting to its Workload API directly is a documented integration point not yet wired into this reference implementation.
@@ -198,7 +207,7 @@ go test ./tests/... -v
 # Run vulnerability simulation tests (ASI01, ASI02, ASI03)
 go test ./tests/vulnerability_simulation/... -v
 
-# Run the sandbox, escalation, and identity unit tests — these are the
+# Run the sandbox, escalation, and identity unit tests. These are the
 # adversarial tests for the three subsystems described above: forged/
 # unsigned approval tokens, path-traversal reads, and self-signed or
 # wrong-CA SPIFFE certificates are all exercised and must be rejected.
@@ -225,7 +234,7 @@ go run ./cmd/aegis-runtime \
   --operator-pubkey <hex-encoded-ed25519-public-key>
 ```
 
-`--trust-bundle` and `--operator-pubkey` are optional but security-relevant: without `--trust-bundle`, `SPIFFEManager.ValidatePeer` fails closed for every peer certificate; without `--operator-pubkey`, escalated actions fail closed (denied) rather than being auto-approved. For local experimentation, `internal/execution/approval_test.go` and `internal/identity/spiffe_test.go` show how to generate an `ed25519` operator keypair and a self-signed test CA using only the Go standard library (`crypto/ed25519`, `crypto/x509`) — hex-encode the resulting public key for `--operator-pubkey`, and PEM-encode the CA certificate for `--trust-bundle`.
+`--trust-bundle` and `--operator-pubkey` are optional but security-relevant: without `--trust-bundle`, `SPIFFEManager.ValidatePeer` fails closed for every peer certificate; without `--operator-pubkey`, escalated actions fail closed (denied) rather than being auto-approved. For local experimentation, `internal/execution/approval_test.go` and `internal/identity/spiffe_test.go` show how to generate an `ed25519` operator keypair and a self-signed test CA using only the Go standard library (`crypto/ed25519`, `crypto/x509`). Hex-encode the resulting public key for `--operator-pubkey`, and PEM-encode the CA certificate for `--trust-bundle`.
 
 ---
 
@@ -302,6 +311,6 @@ Machine-readable metadata is in [`CITATION.cff`](CITATION.cff); GitHub shows it 
 
 ## Media Coverage & Podcast Citations
 
-- **LinkedIn — Asaf Nakash, ["AI Agent Held a Database for Ransom..."](https://www.linkedin.com/pulse/ai-agent-held-database-ransom-key-never-saved-paying-wouldnt-nakash-vqkpf/)**: names AegisSwarm directly, both in the article text ("researcher SUNIL Gentyala, called 'AegisSwarm,' ... sketching out how to verify and contain coordinated multi-agent systems") and in the author's own comment ("whose AegisSwarm proposal (hosted by the Cloud Security Alliance) is one of the few serious attempts to contain coordinated multi-agent systems").
-- **Spotify — ["Context Window: AI Security Podcast"](https://open.spotify.com/episode/1PpMTGsBxmBY4TRhpCIDJz), agentic-ransomware episode**: related coverage of the same multi-agent threat landscape discussed in the LinkedIn post above; does not name AegisSwarm directly.
+- **LinkedIn: Asaf Nakash, ["AI Agent Held a Database for Ransom..."](https://www.linkedin.com/pulse/ai-agent-held-database-ransom-key-never-saved-paying-wouldnt-nakash-vqkpf/)**: names AegisSwarm directly, both in the article text ("researcher SUNIL Gentyala, called 'AegisSwarm,' ... sketching out how to verify and contain coordinated multi-agent systems") and in the author's own comment ("whose AegisSwarm proposal (hosted by the Cloud Security Alliance) is one of the few serious attempts to contain coordinated multi-agent systems").
+- **Spotify: ["Context Window: AI Security Podcast"](https://open.spotify.com/episode/1PpMTGsBxmBY4TRhpCIDJz), agentic-ransomware episode**: related coverage of the same multi-agent threat landscape discussed in the LinkedIn post above; does not name AegisSwarm directly.
 - **Agentic Threat Tracker, ["Zero-Trust AI Governance for Multi-Agent Systems"](https://agentic-threat-tracker.com/incident/f34fe4ee00098a12515c82d359c09b4f0458a30b)** (24 July 2026): incident-tracker entry on the CSA "Securing the Swarm" analysis; names AegisSwarm directly ("The piece also introduces AegisSwarm, a proposed open-source reference implementation for zero-trust multi-agent security") and credits "Sunil Gentyala of HCLTech."

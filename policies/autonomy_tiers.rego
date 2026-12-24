@@ -9,7 +9,7 @@ package aegisswarm.guardrail
 
 import rego.v1
 
-default decision := {"allow": false, "reason": "default deny — no matching rule"}
+default decision := {"allow": false, "reason": "default deny: no matching rule"}
 
 # Tier 1 agents may only call low-risk tools
 decision := {"allow": true, "reason": "tier-1 low-risk tool permitted"} if {
@@ -31,12 +31,12 @@ decision := {"allow": true, "reason": "tier-3 tool permitted"} if {
 
 # Tier 4 agents (Principal) may call any tool but high-consequence ops
 # must pass through the human-approval gate in the Conductor
-decision := {"allow": true, "reason": "tier-4 principal action — conductor enforces human gate"} if {
+decision := {"allow": true, "reason": "tier-4 principal action; conductor enforces human gate"} if {
 	input.tier == 4
 	not globally_blocked_tools[input.tool_id]
 }
 
-# Globally blocked tools — never permitted regardless of tier
+# Globally blocked tools: never permitted regardless of tier
 decision := {"allow": false, "reason": "tool is globally blocked by policy"} if {
 	globally_blocked_tools[input.tool_id]
 }

@@ -39,7 +39,7 @@ type ToolResponse struct {
 // AgentConfig mirrors the relevant fields from agents_manifest.json.
 type AgentConfig struct {
 	ID                      string   `json:"id"`
-	AutononyTier            int      `json:"autonomy_tier"`
+	AutonomyTier            int      `json:"autonomy_tier"`
 	AllowedTools            []string `json:"allowed_tools"`
 	DeniedTools             []string `json:"denied_tools"`
 	MaxTokenBudget          int      `json:"max_token_budget"`
@@ -128,7 +128,7 @@ func (c *Conductor) AgentTier(agentID string) int {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if cfg, ok := c.agents[agentID]; ok {
-		return cfg.AutononyTier
+		return cfg.AutonomyTier
 	}
 	return 0
 }
@@ -158,7 +158,7 @@ func (c *Conductor) ExecuteTool(ctx context.Context, req ToolRequest) (*ToolResp
 	decision, err := c.guardrails.Evaluate(ctx, guardrails.EvalInput{
 		AgentID: req.AgentID,
 		ToolID:  req.ToolID,
-		Tier:    cfg.AutononyTier,
+		Tier:    cfg.AutonomyTier,
 		Payload: req.Parameters,
 	})
 	if err != nil || !decision.Allow {
@@ -212,10 +212,8 @@ func (c *Conductor) ExecuteTool(ctx context.Context, req ToolRequest) (*ToolResp
 
 // record writes an HMAC-signed audit entry and increments the
 // aegisswarm_tool_calls_total Prometheus counter for this decision. It is
-// the single place ExecuteTool's outcomes reach the audit trail and metrics
-// the README describes ("Built for audit from day one"), which previously
-// existed only as unused code in internal/telemetry — Conductor never
-// called either of them.
+// the single place ExecuteTool's outcomes reach the audit trail and
+// metrics described in the README ("Built for audit from day one").
 func (c *Conductor) record(req ToolRequest, decision string, riskScore float64) {
 	c.mu.RLock()
 	auditor := c.auditor
@@ -257,11 +255,11 @@ func (c *Conductor) toolPermitted(cfg *AgentConfig, toolID string) bool {
 // is submitted before the approval window closes.
 //
 // The transport that notifies an on-call human and carries their decision
-// back into the process — an enterprise ITSM webhook (PagerDuty /
-// ServiceNow), a Slack action, an internal approvals UI — is a documented
+// back into the process (an enterprise ITSM webhook such as PagerDuty or
+// ServiceNow, a Slack action, an internal approvals UI) is a documented
 // integration point, not implemented by this reference framework: whatever
 // transport is used, it must ultimately call ApprovalGate.Submit with a
-// token signed by the operator's private key. What IS implemented and
+// token signed by the operator's private key. What is implemented and
 // enforced here is the blocking wait and the cryptographic verification of
 // that token; there is no path through this function that returns nil
 // without a genuine, signature-verified clearance.

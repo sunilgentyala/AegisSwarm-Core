@@ -34,7 +34,7 @@ func (t *ApprovalToken) CanonicalPayload() []byte {
 
 // SignApprovalToken builds and signs an ApprovalToken using an operator's
 // ed25519 private key. This is what a real ITSM/on-call tool would do
-// server-side after an operator authenticates and clicks "approve" — the
+// server-side after an operator authenticates and clicks "approve". The
 // transport that gets the token from that tool back into AegisSwarm
 // (PagerDuty/ServiceNow webhook, CLI, etc.) is the documented integration
 // point described in the README; this function performs the actual
@@ -62,17 +62,15 @@ type PendingApproval struct {
 	CreatedAt time.Time
 }
 
-// ApprovalGate is the real, blocking human-in-the-loop clearance mechanism
-// for escalated tool calls. Unlike the previous stub — which logged a
-// message and returned nil immediately, silently auto-approving every
-// escalation — ApprovalGate genuinely halts the calling goroutine in Await
-// until a validly signed ApprovalToken for that exact request is submitted
-// via Submit, or the caller's context deadline elapses.
+// ApprovalGate is the blocking human-in-the-loop clearance mechanism for
+// escalated tool calls. It halts the calling goroutine in Await until a
+// validly signed ApprovalToken for that exact request is submitted via
+// Submit, or the caller's context deadline elapses.
 //
 // What is real here: the blocking wait (Await does not return until a
 // token arrives or the deadline passes) and the cryptographic clearance
 // check (ed25519 signature verification against a known operator public
-// key — not a string comparison).
+// key, not a string comparison).
 //
 // What remains a documented integration point, not implemented here: the
 // transport that notifies a human operator and carries their decision back
@@ -89,7 +87,7 @@ type ApprovalGate struct {
 }
 
 // NewApprovalGate constructs a gate that only accepts tokens signed by
-// operatorPubKey. A nil or empty key means no token can ever verify —
+// operatorPubKey. A nil or empty key means no token can ever verify:
 // Submit will always fail, which is the deliberate fail-closed behavior
 // for a misconfigured deployment.
 func NewApprovalGate(operatorPubKey ed25519.PublicKey) *ApprovalGate {
@@ -163,7 +161,7 @@ func (g *ApprovalGate) Pending() []PendingApproval {
 // performs the real cryptographic clearance check:
 //  1. The token must not be expired.
 //  2. Its ed25519 signature must verify against the configured operator
-//     public key — a token signed by any other key (a forgery, or an
+//     public key; a token signed by any other key (a forgery, or an
 //     attacker's own key) is rejected here, not accepted.
 //  3. It must match a currently pending RequestID/AgentID/ToolID; a token
 //     for an unknown, already-resolved, or mismatched request is rejected.

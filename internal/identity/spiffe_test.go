@@ -129,10 +129,9 @@ func TestValidatePeer_AcceptsValidlySignedCertificate(t *testing.T) {
 // TestValidatePeer_RejectsSelfSignedCertificateWithCorrectURIText proves
 // the core security property: a certificate whose URI SAN text is exactly
 // right, but which is NOT signed by any CA in the trust bundle (here,
-// self-signed — an attacker minting their own "identity"), is rejected.
-// This is precisely the class of forgery the previous string-prefix
-// comparison could not catch, because it never looked at a certificate or
-// any signature at all.
+// self-signed by an attacker minting their own "identity"), is rejected.
+// A plain string-prefix comparison of the SPIFFE ID could not catch this
+// class of forgery, because it never looks at a certificate or signature.
 func TestValidatePeer_RejectsSelfSignedCertificateWithCorrectURIText(t *testing.T) {
 	ca := newTestCA(t, "aegisswarm-test-root")
 	mgr, err := NewSPIFFEManager(context.Background(), "agent-alpha", ca.pool)
@@ -140,7 +139,7 @@ func TestValidatePeer_RejectsSelfSignedCertificateWithCorrectURIText(t *testing.
 		t.Fatalf("new manager: %v", err)
 	}
 
-	// Correct-looking SPIFFE URI text, but self-signed — not chained to
+	// Correct-looking SPIFFE URI text, but self-signed and not chained to
 	// the trust bundle's CA at all.
 	forged := newSelfSignedLeaf(t, "spiffe://"+SVIDAudience+"/aegisswarm/agent/peer-1")
 
@@ -150,7 +149,7 @@ func TestValidatePeer_RejectsSelfSignedCertificateWithCorrectURIText(t *testing.
 }
 
 // TestValidatePeer_RejectsWrongCACertificate proves that a certificate
-// signed by a real CA — just not the one in this manager's trust bundle —
+// signed by a real CA (just not the one in this manager's trust bundle)
 // is rejected. This simulates an attacker who controls their own CA and
 // mints certificates with the right-looking SPIFFE URI.
 func TestValidatePeer_RejectsWrongCACertificate(t *testing.T) {

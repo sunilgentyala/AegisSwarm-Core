@@ -85,7 +85,7 @@ func TestHandleReadFile_PathTraversalRejected(t *testing.T) {
 }
 
 // TestHandleWriteFile_WritesRealContentWithinRoot proves write_file (added
-// to registeredTools alongside this test — see the comment on
+// to registeredTools alongside this test; see the comment on
 // handleWriteFile) performs a real, verifiable write, and that the write
 // actually lands inside SandboxRoot.
 func TestHandleWriteFile_WritesRealContentWithinRoot(t *testing.T) {
@@ -306,7 +306,7 @@ func TestAlwaysPasses(t *testing.T) {}
 
 // TestHandleRunTests_RealCancellation proves that when run_tests is given
 // less time than the real `go test` subprocess needs, the OS-level process
-// is actually killed by exec.CommandContext — not merely abandoned by an
+// is actually killed by exec.CommandContext, not merely abandoned by an
 // idle goroutine while it keeps running in the background.
 func TestHandleRunTests_RealCancellation(t *testing.T) {
 	dir := t.TempDir()
