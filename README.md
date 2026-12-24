@@ -88,6 +88,8 @@ AegisSwarm wraps a strict, deterministic boundary layer around autonomous agent 
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
+For the order in which these checks run on a single tool call, and which function performs each one, see the sequence diagram in [docs/request-flow.md](docs/request-flow.md).
+
 ---
 
 ## The Four Subsystems
