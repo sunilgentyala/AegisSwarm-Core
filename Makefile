@@ -34,7 +34,7 @@ policy: require-opa ## Lint, check and unit-test the Rego policies (needs the op
 	$(OPA) test $(POLICIES)/ -v
 
 vuln: ## Scan dependencies and stdlib with govulncheck
-	$(GO) run golang.org/x/vuln/cmd/govulncheck@latest ./...
+	$(GO) run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
 lint: vet fmt-check ## go vet plus format check
 

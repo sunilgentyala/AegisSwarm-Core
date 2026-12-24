@@ -13,26 +13,31 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/sunilgentyala/aegisswarm-core/internal/execution"
 	"github.com/sunilgentyala/aegisswarm-core/internal/guardrails"
 	"github.com/sunilgentyala/aegisswarm-core/internal/identity"
+	"github.com/sunilgentyala/aegisswarm-core/internal/telemetry"
 )
 
 const (
-	defaultConfigPath   = "./configs/agents_manifest.json"
-	defaultScopePath    = "./configs/tool_scopes.json"
-	defaultPolicyDir    = "./policies"
-	defaultOTLPEndpoint = "localhost:4317"
+	defaultConfigPath = "./configs/agents_manifest.json"
+	defaultScopePath  = "./configs/tool_scopes.json"
+	defaultPolicyDir  = "./policies"
+	defaultAuditLog   = "./audit/audit.log"
 )
 
 func main() {
 	configPath := flag.String("config", defaultConfigPath, "Path to agent manifest JSON")
 	scopePath := flag.String("scopes", defaultScopePath, "Path to tool scopes JSON")
 	policyDir := flag.String("policies", defaultPolicyDir, "Directory containing OPA .rego policy files")
-	otlpEndpoint := flag.String("otlp", defaultOTLPEndpoint, "OpenTelemetry OTLP gRPC endpoint")
+	otlpEndpoint := flag.String("otlp", "", "OpenTelemetry OTLP gRPC endpoint for trace export, such as localhost:4317. Empty disables tracing.")
+	auditLog := flag.String("audit-log", defaultAuditLog, "Append-only JSON-lines file for HMAC-signed audit records. Must be outside the sandbox root.")
+	metricsAddr := flag.String("metrics-addr", "", "Address for the Prometheus /metrics endpoint, such as 127.0.0.1:9090. Empty disables it.")
+	goalCheck := flag.Bool("goal-check", true, "Require each request's intent to match the agent's registered goals (guardrails.DefaultGoals).")
 	agentID := flag.String("agent", "", "Agent ID to bootstrap (required)")
 	trustBundlePath := flag.String("trust-bundle", "", "Path to a PEM file of CA certificates trusted for peer SPIFFE-SVID verification (see internal/identity/spiffe.go). Empty means no peer will ever validate (fail closed).")
 	operatorPubKeyHex := flag.String("operator-pubkey", "", "Hex-encoded ed25519 public key of the human operator authorized to sign escalation approval tokens (see internal/execution/approval.go). Empty means escalated actions fail closed rather than auto-approve.")
@@ -47,8 +52,19 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	log.Printf("AegisSwarm runtime starting | agent=%s | config=%s | scopes=%s | policies=%s | otlp=%s",
-		*agentID, *configPath, *scopePath, *policyDir, *otlpEndpoint)
+	log.Printf("AegisSwarm runtime starting | agent=%s | config=%s | scopes=%s | policies=%s | otlp=%s | sandbox=%s",
+		*agentID, *configPath, *scopePath, *policyDir, *otlpEndpoint, execution.SandboxRoot)
+
+	// --- Sandbox isolation ---------------------------------------------
+	// An agent with write_file must not be able to reach the files that
+	// govern it. Refuse to start if any of them sits in the sandbox root.
+	if err := execution.CheckSandboxIsolation(execution.SandboxRoot,
+		*policyDir, *configPath, *scopePath, *auditLog, *trustBundlePath); err != nil {
+		log.Fatalf("unsafe sandbox configuration: %v", err)
+	}
+	if err := os.MkdirAll(execution.SandboxRoot, 0o755); err != nil {
+		log.Fatalf("create sandbox root: %v", err)
+	}
 
 	// --- Identity layer -----------------------------------------------
 	// Loads a CA trust bundle (if provided) so that ValidatePeer performs
@@ -79,6 +95,26 @@ func main() {
 		log.Fatalf("failed to initialize conductor: %v", err)
 	}
 
+	// --- Audit trail ----------------------------------------------------
+	// Signed records go to an append-only file outside the sandbox root;
+	// query_audit_log reads the same file.
+	if err := os.MkdirAll(filepath.Dir(*auditLog), 0o750); err != nil {
+		log.Fatalf("create audit log directory: %v", err)
+	}
+	auditFile, err := os.OpenFile(*auditLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		log.Fatalf("open audit log: %v", err)
+	}
+	defer auditFile.Close()
+	auditor := telemetry.NewAuditor()
+	auditor.SetOutput(auditFile)
+	conductor.SetAuditor(auditor)
+	execution.AuditLogPath = *auditLog
+
+	if *goalCheck {
+		conductor.SetGoalVerifier(guardrails.NewGoalVerifier(guardrails.DefaultGoals))
+	}
+
 	// --- Human approval gate --------------------------------------------
 	// Wires the cryptographic clearance mechanism described in
 	// internal/execution/approval.go. Without an operator public key
@@ -95,11 +131,23 @@ func main() {
 		log.Printf("WARNING: no --operator-pubkey configured; escalated actions will fail closed (denied), not auto-approved")
 	}
 
-	// otlpEndpoint is accepted for OpenTelemetry trace export wiring
-	// (internal/telemetry.InitTracerProvider); establishing the OTLP gRPC
-	// connection at startup is left to deployment-specific bootstrapping
-	// and is not required for the guardrail/escalation/sandbox path above.
-	_ = otlpEndpoint
+	// --- Telemetry export -----------------------------------------------
+	if *otlpEndpoint != "" {
+		tp, err := telemetry.InitTracerProvider(ctx, *otlpEndpoint, "aegisswarm-runtime")
+		if err != nil {
+			log.Fatalf("init tracing: %v", err)
+		}
+		defer func() { _ = tp.Shutdown(context.Background()) }()
+	}
+	if *metricsAddr != "" {
+		srv := telemetry.ServeMetrics(*metricsAddr, func(err error) { log.Printf("metrics server: %v", err) })
+		defer func() { _ = srv.Shutdown(context.Background()) }()
+	}
+
+	// The transport that accepts agent connections is deployment specific.
+	// It must verify each peer with idManager.AuthenticatedContext and pass
+	// that context to conductor.ExecuteTool, which denies any request whose
+	// agent_id differs from the verified identity.
 
 	log.Printf("AegisSwarm runtime ready | agent=%s | tier=%d", *agentID, conductor.AgentTier(*agentID))
 
