@@ -20,6 +20,8 @@ CSA Agentic Trust Framework Aligned | OWASP Top 10 Risks and Mitigations for Age
 > Read the article: ["Securing the Swarm: Governance, Attack Surfaces, and Zero-Trust Architectures in Multi-Agent AI Environments"](https://cloudsecurityalliance.org/blog/2026/06/24/securing-the-swarm-governance-attack-surfaces-and-zero-trust-architectures-in-multi-agent-ai-environments) by Sunil Gentyala.
 >
 > **Project site:** [sunilgentyala.github.io/AegisSwarm-Core](https://sunilgentyala.github.io/AegisSwarm-Core/)
+>
+> **Using AegisSwarm-Core?** [Add yourself to ADOPTERS.md](ADOPTERS.md). Companies, universities, labs and individuals are welcome; listing is voluntary and public.
 
 ---
 
@@ -291,6 +293,8 @@ This is a research reference implementation. Issues and pull requests are welcom
 - Embedding-based goal drift detection (replacing the keyword heuristic in `goal_verifier.go`)
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for setup instructions and PR guidelines.
+
+Using AegisSwarm-Core, or citing it in a paper, course or project? Add yourself to [ADOPTERS.md](ADOPTERS.md) with a pull request or the **Add me to ADOPTERS** issue form.
 
 ---
 
