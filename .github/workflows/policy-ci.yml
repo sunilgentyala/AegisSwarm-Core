@@ -7,9 +7,18 @@ on:
       - "policies/**"
       - "configs/**"
       - "tests/**"
+      - "internal/**"
+      - "cmd/**"
+      - "go.mod"
+      - "go.sum"
+      - "Makefile"
       - ".github/workflows/policy-ci.yml"
   pull_request:
     branches: ["main"]
+
+# Every job only reads the repository.
+permissions:
+  contents: read
 
 jobs:
   opa-lint:
@@ -18,13 +27,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # Built from the Go module proxy, so the download is checked against
+      # the Go checksum database. The version matches go.mod.
       - name: Install OPA
         run: |
-          curl -sL -o /usr/local/bin/opa https://openpolicyagent.org/downloads/v1.21.4/opa_linux_amd64_static
-          chmod +x /usr/local/bin/opa
+          go install github.com/open-policy-agent/opa@v1.21.4
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: Lint Rego policies
-        run: opa fmt --diff policies/
+        run: opa fmt --diff --fail policies/
 
       - name: Check Rego policies
         run: opa check policies/
@@ -50,11 +67,11 @@ jobs:
       - name: Vet and format check
         run: make lint
 
-      - name: Run integration tests
-        run: go test ./tests/... -v -count=1 -timeout 60s
-
-      - name: Run vulnerability simulation tests
-        run: go test ./tests/vulnerability_simulation/... -v -count=1 -timeout 60s
+      # ./... covers the unit tests in internal/ (sandbox, approval gate,
+      # identity, conductor) as well as tests/ and the vulnerability
+      # simulations, which were the only ones CI ran before.
+      - name: Run all Go tests
+        run: go test ./... -v -count=1 -timeout 180s
 
   security-scan:
     name: Static Security Analysis (govulncheck)
@@ -68,7 +85,7 @@ jobs:
           go-version-file: go.mod
 
       - name: Install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
 
       - name: Run govulncheck
         run: govulncheck ./...

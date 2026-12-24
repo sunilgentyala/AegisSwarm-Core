@@ -11,7 +11,7 @@ type GoalVerifier struct {
 	registeredGoals map[string][]string
 }
 
-// NewGoalVerifier initialises a verifier with per-agent goal keyword sets.
+// NewGoalVerifier initializes a verifier with per-agent goal keyword sets.
 func NewGoalVerifier(agentGoals map[string][]string) *GoalVerifier {
 	return &GoalVerifier{registeredGoals: agentGoals}
 }

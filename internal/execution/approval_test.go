@@ -43,8 +43,8 @@ func TestRequestHumanApproval_BlocksWithoutToken(t *testing.T) {
 }
 
 // TestRequestHumanApproval_RejectsForgedToken proves that a token signed
-// by any key other than the configured operator's key — an attacker's own
-// key, standing in for a forged/unsigned clearance — is cryptographically
+// by any key other than the configured operator's key (an attacker's own
+// key, standing in for a forged or unsigned clearance) is cryptographically
 // rejected and never unblocks the waiting caller.
 func TestRequestHumanApproval_RejectsForgedToken(t *testing.T) {
 	operatorPub, _, err := ed25519.GenerateKey(rand.Reader)

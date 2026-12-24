@@ -20,7 +20,8 @@
       "allowed_tiers": [2, 3, 4],
       "requires_approval_above_tier": 4,
       "rate_limit_per_minute": 20,
-      "audit_log": true
+      "audit_log": true,
+      "writes_sandbox": true
     },
     {
       "tool_id": "delete_resource",
@@ -30,7 +31,8 @@
       "allowed_tiers": [4],
       "requires_approval_above_tier": 0,
       "rate_limit_per_minute": 5,
-      "audit_log": true
+      "audit_log": true,
+      "categories": ["data_deletion"]
     },
     {
       "tool_id": "execute_shell",
@@ -51,7 +53,8 @@
       "allowed_tiers": [3, 4],
       "requires_approval_above_tier": 4,
       "rate_limit_per_minute": 30,
-      "audit_log": true
+      "audit_log": true,
+      "network": true
     },
     {
       "tool_id": "external_transfer",
@@ -62,7 +65,9 @@
       "requires_approval_above_tier": 0,
       "rate_limit_per_minute": 0,
       "audit_log": true,
-      "blocked": true
+      "blocked": true,
+      "categories": ["external_transfer"],
+      "network": true
     },
     {
       "tool_id": "query_audit_log",
@@ -82,7 +87,40 @@
       "allowed_tiers": [3, 4],
       "requires_approval_above_tier": null,
       "rate_limit_per_minute": 40,
+      "audit_log": true,
+      "network": true
+    },
+    {
+      "tool_id": "list_directory",
+      "description": "List the entries of a directory inside the sandbox root",
+      "risk_level": "low",
+      "c_impact": 0.1,
+      "allowed_tiers": [1, 2, 3, 4],
+      "requires_approval_above_tier": null,
+      "rate_limit_per_minute": 100,
       "audit_log": true
+    },
+    {
+      "tool_id": "generate_report",
+      "description": "Write a report file under the sandbox reports directory",
+      "risk_level": "medium",
+      "c_impact": 0.3,
+      "allowed_tiers": [2, 3, 4],
+      "requires_approval_above_tier": null,
+      "rate_limit_per_minute": 20,
+      "audit_log": true,
+      "writes_sandbox": true
+    },
+    {
+      "tool_id": "run_tests",
+      "description": "Run go test on a package inside the sandbox root; this executes code from the sandbox",
+      "risk_level": "high",
+      "c_impact": 0.7,
+      "allowed_tiers": [2, 3, 4],
+      "requires_approval_above_tier": null,
+      "rate_limit_per_minute": 5,
+      "audit_log": true,
+      "executes_code": true
     }
   ]
 }

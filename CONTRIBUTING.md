@@ -35,9 +35,9 @@ make check    # all of the above, same as CI
 
 Check the [issues](https://github.com/sunilgentyala/AegisSwarm-Core/issues) labeled `good first issue` or `help wanted`. If nothing there fits, these areas are always open:
 
-- **New OPA policy modules** — data residency rules, EU AI Act article mappings, industry-specific autonomy tiers
-- **Additional vulnerability simulation scenarios** in `tests/vulnerability_simulation/` — new prompt injection variants, tool-chaining exploits, ASI04/ASI05 coverage
-- **Production SPIRE integration examples** — real deployment configs beyond the local dev setup
+- **New OPA policy modules:** data residency rules, EU AI Act article mappings, industry-specific autonomy tiers
+- **Additional vulnerability simulation scenarios** in `tests/vulnerability_simulation/`: new prompt injection variants, tool-chaining exploits, ASI04/ASI05 coverage
+- **Production SPIRE integration examples:** real deployment configs beyond the local dev setup
 - **Replacing the keyword heuristic in `goal_verifier.go`** with embedding-based semantic drift detection
 - **Prometheus/Grafana dashboard configs** for the metrics already emitted in `internal/telemetry/metrics.go`
 

@@ -16,11 +16,12 @@ const defaultSandboxTimeoutSeconds = 30
 // SandboxRoot is the single filesystem root that every sandboxed
 // filesystem-touching tool handler (read_file, list_directory,
 // generate_report, query_audit_log) is permitted to operate within. Any
-// caller-supplied path that would resolve outside this root — via an
-// absolute path, a "../" traversal, or a symlink that escapes it — is
-// rejected by resolveInSandbox before any I/O happens. It defaults to the
-// process working directory and can be pointed elsewhere with
-// AEGISSWARM_SANDBOX_ROOT for deployment-specific configuration.
+// caller-supplied path that would resolve outside this root (via an
+// absolute path, a "../" traversal, or a symlink that escapes it) is
+// rejected by resolveInSandbox before any I/O happens. It defaults to a
+// "workspace" directory under the process working directory, never the
+// working directory itself, which holds the policies and configs, and can
+// be pointed elsewhere with AEGISSWARM_SANDBOX_ROOT.
 var SandboxRoot = resolveSandboxRoot()
 
 func resolveSandboxRoot() string {
@@ -28,9 +29,9 @@ func resolveSandboxRoot() string {
 	if root == "" {
 		wd, err := os.Getwd()
 		if err != nil {
-			return "."
+			return "workspace"
 		}
-		root = wd
+		root = filepath.Join(wd, "workspace")
 	}
 	abs, err := filepath.Abs(root)
 	if err != nil {
@@ -46,7 +47,7 @@ func resolveSandboxRoot() string {
 // verifies the resolved absolute path is actually contained within root.
 // This is the real whitelist enforcement referenced throughout this file:
 // it rejects absolute paths outright, and rejects any relative path whose
-// lexical or symlink-resolved target lands outside root — not merely a
+// lexical or symlink-resolved target lands outside root, not merely a
 // path that happens to start with "/".
 func resolveInSandbox(root, rel string) (string, error) {
 	if rel == "" {
@@ -62,23 +63,75 @@ func resolveInSandbox(root, rel string) (string, error) {
 		return "", fmt.Errorf("could not resolve path: %w", err)
 	}
 
-	rootWithSep := root + string(filepath.Separator)
-	if absJoined != root && !strings.HasPrefix(absJoined, rootWithSep) {
+	if !withinRoot(root, absJoined) {
 		return "", fmt.Errorf("path %q escapes sandbox root", rel)
 	}
 
 	// Where the target exists, resolve symlinks too, so a link planted
-	// inside the root that points outside of it is still caught. Targets
-	// that don't exist yet (e.g. a report about to be written) fall back
-	// to the lexical check above.
+	// inside the root that points outside of it is still caught.
 	if resolved, err := filepath.EvalSymlinks(absJoined); err == nil {
-		if resolved != root && !strings.HasPrefix(resolved, rootWithSep) {
+		if !withinRoot(root, resolved) {
 			return "", fmt.Errorf("path %q escapes sandbox root via symlink", rel)
 		}
 		return resolved, nil
 	}
 
+	// The target does not exist yet (for example, a report about to be
+	// written). Resolve its deepest existing ancestor instead, so that a
+	// symlinked directory inside the root cannot redirect a new file to a
+	// location outside of it.
+	for dir := filepath.Dir(absJoined); dir != root && withinRoot(root, dir); dir = filepath.Dir(dir) {
+		resolved, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			continue
+		}
+		if !withinRoot(root, resolved) {
+			return "", fmt.Errorf("path %q escapes sandbox root via symlink", rel)
+		}
+		break
+	}
+
 	return absJoined, nil
+}
+
+// CheckSandboxIsolation returns an error if any of the protected paths
+// (policies, configs, the audit log, the trust bundle) lies inside root.
+// An agent with write_file could otherwise rewrite the very files that
+// govern it, and the change would take effect at the next start.
+func CheckSandboxIsolation(root string, protected ...string) error {
+	for _, p := range protected {
+		if p == "" {
+			continue
+		}
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return fmt.Errorf("resolve %s: %w", p, err)
+		}
+		if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+			abs = resolved
+		}
+		if withinRoot(root, abs) {
+			return fmt.Errorf("%s is inside the sandbox root %s; set AEGISSWARM_SANDBOX_ROOT to a separate directory", p, root)
+		}
+	}
+	return nil
+}
+
+// withinRoot reports whether p is root or lies beneath it. The root is
+// compared both as given and with its own symlinks resolved, so that a
+// root reached through a symlinked prefix (such as /var on macOS) still
+// matches paths that EvalSymlinks has fully resolved.
+func withinRoot(root, p string) bool {
+	roots := []string{root}
+	if resolvedRoot, err := filepath.EvalSymlinks(root); err == nil && resolvedRoot != root {
+		roots = append(roots, resolvedRoot)
+	}
+	for _, r := range roots {
+		if p == r || strings.HasPrefix(p, r+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 // RunInSandbox executes a tool call inside a restricted, time-bounded context
@@ -93,8 +146,8 @@ func RunInSandbox(ctx context.Context, toolID string, params json.RawMessage) (i
 // The handler runs in its own goroutine against a context derived from
 // timeout; if that context expires before the handler finishes, this
 // function returns a timeout error immediately rather than waiting for the
-// handler, and — for handlers that shell out via exec.CommandContext (see
-// handleRunTests) — the underlying OS process is actually killed, not just
+// handler. For handlers that shell out via exec.CommandContext (see
+// handleRunTests), the underlying OS process is actually killed, not just
 // abandoned.
 func RunInSandboxWithTimeout(ctx context.Context, toolID string, params json.RawMessage, timeout time.Duration) (interface{}, error) {
 	sandboxCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -102,7 +155,7 @@ func RunInSandboxWithTimeout(ctx context.Context, toolID string, params json.Raw
 
 	handler, ok := registeredTools[toolID]
 	if !ok {
-		return nil, fmt.Errorf("unregistered tool: %s — execution blocked", toolID)
+		return nil, fmt.Errorf("unregistered tool: %s; execution blocked", toolID)
 	}
 
 	resultCh := make(chan toolResult, 1)
@@ -142,14 +195,8 @@ var registeredTools = map[string]toolHandler{
 // compromised agent cannot exhaust disk via the sandbox.
 const maxWriteFileBytes = 10 * 1024 * 1024 // 10 MiB
 
-// handleWriteFile writes real content to a file within SandboxRoot. It was
-// previously listed in configs/agents_manifest.json (coder-agent-beta's
-// allowed_tools), configs/tool_scopes.json (c_impact 0.5) and
-// policies/autonomy_tiers.rego (tier2_tools) as an approved tool — every
-// governance layer (allow-list, OPA, risk scoring, human escalation) would
-// clear a write_file request, but RunInSandboxWithTimeout would then reject
-// it with "unregistered tool", because no handler existed here. Fixed by
-// adding one that mirrors handleReadFile's path-traversal defenses exactly.
+// handleWriteFile writes real content to a file within SandboxRoot. It
+// uses the same path-traversal defenses as handleReadFile.
 func handleWriteFile(ctx context.Context, params json.RawMessage) (interface{}, error) {
 	var p struct {
 		Path    string `json:"path"`
@@ -252,6 +299,12 @@ func handleListDirectory(ctx context.Context, params json.RawMessage) (interface
 	return map[string]interface{}{"path": p.Path, "entries": names}, nil
 }
 
+// AuditLogPath, when set, is the audit log that query_audit_log reads. The
+// runtime points it at the file telemetry.Auditor writes, outside the
+// sandbox root, so agents can read the trail but not rewrite it. When it
+// is empty, query_audit_log falls back to audit.log inside SandboxRoot.
+var AuditLogPath string
+
 // auditLogRelativePath is the default location, relative to SandboxRoot,
 // of the append-only JSON-lines audit log that query_audit_log reads. It
 // is resolved through resolveInSandbox exactly like a caller-supplied
@@ -260,7 +313,7 @@ const auditLogRelativePath = "audit.log"
 
 // handleQueryAuditLog reads real entries from the JSON-lines audit log,
 // most-recent-last, optionally limited to the last N lines. If the log
-// does not exist yet, it returns an empty result rather than an error —
+// does not exist yet, it returns an empty result rather than an error:
 // that is a legitimate "no audit history yet" state, not a stub response.
 func handleQueryAuditLog(ctx context.Context, params json.RawMessage) (interface{}, error) {
 	var p struct {
@@ -272,9 +325,13 @@ func handleQueryAuditLog(ctx context.Context, params json.RawMessage) (interface
 		}
 	}
 
-	full, err := resolveInSandbox(SandboxRoot, auditLogRelativePath)
-	if err != nil {
-		return nil, fmt.Errorf("query_audit_log: %w", err)
+	full := AuditLogPath
+	if full == "" {
+		var err error
+		full, err = resolveInSandbox(SandboxRoot, auditLogRelativePath)
+		if err != nil {
+			return nil, fmt.Errorf("query_audit_log: %w", err)
+		}
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -346,7 +403,7 @@ func handleGenerateReport(ctx context.Context, params json.RawMessage) (interfac
 
 // handleRunTests actually runs `go test` for a whitelisted package path
 // under SandboxRoot via exec.CommandContext, so that when the sandbox
-// timeout fires, the real OS-level subprocess is killed — not just
+// timeout fires, the real OS-level subprocess is killed, not just
 // abandoned by an idle goroutine. This is the concrete realization of
 // "time-bounded... tool dispatch" claimed for the sandbox executor.
 func handleRunTests(ctx context.Context, params json.RawMessage) (interface{}, error) {
@@ -361,16 +418,18 @@ func handleRunTests(ctx context.Context, params json.RawMessage) (interface{}, e
 	if p.Package == "" {
 		p.Package = "./..."
 	}
-	// "./..." and "./foo/..." are legitimate Go package patterns rooted at
-	// SandboxRoot. Absolute paths or "../" segments that would walk the
-	// test invocation outside the sandbox root are rejected outright.
-	if filepath.IsAbs(p.Package) || strings.Contains(p.Package, "../") {
-		return nil, fmt.Errorf("run_tests: package pattern %q is not permitted", p.Package)
+	if err := validateTestPackage(p.Package); err != nil {
+		return nil, fmt.Errorf("run_tests: %w", err)
 	}
 
 	goBin := goBinaryPath()
 	cmd := exec.CommandContext(ctx, goBin, "test", p.Package)
 	cmd.Dir = SandboxRoot
+	// Later entries win. Overriding GOFLAGS drops any inherited -toolexec
+	// or -exec, GOTOOLCHAIN=local stops a go.mod written by an agent from
+	// downloading a different toolchain, and GOPROXY=off keeps the test
+	// run from fetching modules.
+	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=readonly", "GOTOOLCHAIN=local", "GOPROXY=off", "GOWORK=off")
 
 	output, runErr := cmd.CombinedOutput()
 
@@ -394,6 +453,23 @@ func handleRunTests(ctx context.Context, params json.RawMessage) (interface{}, e
 	result["exit_code"] = 0
 	result["passed"] = true
 	return result, nil
+}
+
+// validateTestPackage accepts only relative Go package patterns rooted at
+// SandboxRoot: ".", "./...", or a pattern starting with "./" that has no
+// ".." segment. Requiring the "./" prefix also stops a value such as
+// "-toolexec=/path/to/binary" from being passed to `go test` as a flag,
+// which would run an arbitrary program.
+func validateTestPackage(pkg string) error {
+	if pkg != "." && !strings.HasPrefix(pkg, "./") {
+		return fmt.Errorf("package pattern %q is not permitted; use \".\" or a pattern starting with \"./\"", pkg)
+	}
+	for _, seg := range strings.FieldsFunc(pkg, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return fmt.Errorf("package pattern %q is not permitted; it leaves the sandbox root", pkg)
+		}
+	}
+	return nil
 }
 
 func goBinaryPath() string {

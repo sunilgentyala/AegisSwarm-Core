@@ -85,7 +85,7 @@ func TestHandleReadFile_PathTraversalRejected(t *testing.T) {
 }
 
 // TestHandleWriteFile_WritesRealContentWithinRoot proves write_file (added
-// to registeredTools alongside this test — see the comment on
+// to registeredTools alongside this test; see the comment on
 // handleWriteFile) performs a real, verifiable write, and that the write
 // actually lands inside SandboxRoot.
 func TestHandleWriteFile_WritesRealContentWithinRoot(t *testing.T) {
@@ -306,7 +306,7 @@ func TestAlwaysPasses(t *testing.T) {}
 
 // TestHandleRunTests_RealCancellation proves that when run_tests is given
 // less time than the real `go test` subprocess needs, the OS-level process
-// is actually killed by exec.CommandContext — not merely abandoned by an
+// is actually killed by exec.CommandContext, not merely abandoned by an
 // idle goroutine while it keeps running in the background.
 func TestHandleRunTests_RealCancellation(t *testing.T) {
 	dir := t.TempDir()
@@ -350,5 +350,104 @@ func writeTempGoModule(t *testing.T, dir, testFileContent string) {
 	}
 	if err := os.WriteFile(filepath.Join(dir, "sample_test.go"), []byte(testFileContent), 0o644); err != nil {
 		t.Fatalf("writing test fixture: %v", err)
+	}
+}
+
+// TestResolveInSandbox_NewFileUnderSymlinkedDirRejected proves that a file
+// which does not exist yet cannot be written through a symlinked directory
+// that points outside the sandbox root. EvalSymlinks fails on the missing
+// file itself, so the check has to resolve the existing parent instead.
+func TestResolveInSandbox_NewFileUnderSymlinkedDirRejected(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	withSandboxRoot(t, root)
+
+	if err := os.Symlink(outside, filepath.Join(root, "escape")); err != nil {
+		t.Skipf("symlinks not supported here: %v", err)
+	}
+
+	params, _ := json.Marshal(map[string]string{"path": "escape/planted.txt", "content": "pwned"})
+	if _, err := handleWriteFile(context.Background(), params); err == nil {
+		t.Error("expected write_file through a symlinked directory to be rejected")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "planted.txt")); err == nil {
+		t.Error("write_file created a file outside the sandbox root via a symlinked directory")
+	}
+
+	if err := os.Symlink(outside, filepath.Join(root, "reports")); err != nil {
+		t.Fatal(err)
+	}
+	reportParams, _ := json.Marshal(map[string]string{"name": "report.md", "content": "x"})
+	if _, err := handleGenerateReport(context.Background(), reportParams); err == nil {
+		t.Error("expected generate_report through a symlinked reports directory to be rejected")
+	}
+}
+
+// TestResolveInSandbox_NewFileInRealSubdirAllowed makes sure the symlink
+// check above does not reject ordinary new files in nested directories.
+func TestResolveInSandbox_NewFileInRealSubdirAllowed(t *testing.T) {
+	root := t.TempDir()
+	withSandboxRoot(t, root)
+	if err := os.MkdirAll(filepath.Join(root, "a", "b"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	params, _ := json.Marshal(map[string]string{"path": "a/b/c/new.txt", "content": "ok"})
+	if _, err := handleWriteFile(context.Background(), params); err != nil {
+		t.Fatalf("expected a new file in a real subdirectory to be allowed: %v", err)
+	}
+}
+
+// TestHandleRunTests_RejectsFlagsAndTraversal proves that the package
+// argument cannot smuggle a `go test` flag such as -toolexec (which runs an
+// arbitrary program) or walk out of the sandbox root.
+func TestHandleRunTests_RejectsFlagsAndTraversal(t *testing.T) {
+	withSandboxRoot(t, t.TempDir())
+	for _, pkg := range []string{"-toolexec=/bin/sh", "-exec=/bin/sh", "/etc", "..", "./../outside", "./a/../../b", "sub/pkg", `.\..\outside`} {
+		params, _ := json.Marshal(map[string]string{"package": pkg})
+		if _, err := handleRunTests(context.Background(), params); err == nil {
+			t.Errorf("package %q: expected run_tests to reject it", pkg)
+		}
+	}
+	for _, pkg := range []string{".", "./...", "./internal/...", "./pkg"} {
+		if err := validateTestPackage(pkg); err != nil {
+			t.Errorf("package %q: expected it to be accepted, got %v", pkg, err)
+		}
+	}
+}
+
+// TestCheckSandboxIsolation proves the runtime refuses a sandbox root that
+// contains the files that govern the agents.
+func TestCheckSandboxIsolation(t *testing.T) {
+	root := t.TempDir()
+	policies := filepath.Join(root, "policies")
+	if err := os.MkdirAll(policies, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckSandboxIsolation(root, policies); err == nil {
+		t.Fatal("expected a policies directory inside the sandbox root to be refused")
+	}
+	if err := CheckSandboxIsolation(filepath.Join(root, "workspace"), policies, ""); err != nil {
+		t.Fatalf("expected a separate workspace to pass, got %v", err)
+	}
+}
+
+// TestHandleQueryAuditLog_ReadsConfiguredPath proves query_audit_log reads
+// AuditLogPath, which lives outside the sandbox root.
+func TestHandleQueryAuditLog_ReadsConfiguredPath(t *testing.T) {
+	withSandboxRoot(t, t.TempDir())
+	logPath := filepath.Join(t.TempDir(), "audit.log")
+	if err := os.WriteFile(logPath, []byte("{\"a\":1}\n{\"a\":2}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := AuditLogPath
+	AuditLogPath = logPath
+	t.Cleanup(func() { AuditLogPath = prev })
+
+	out, err := handleQueryAuditLog(context.Background(), json.RawMessage(`{"limit": 1}`))
+	if err != nil {
+		t.Fatalf("query_audit_log: %v", err)
+	}
+	if m := out.(map[string]interface{}); m["count"] != 1 {
+		t.Fatalf("expected 1 entry, got %+v", m)
 	}
 }
