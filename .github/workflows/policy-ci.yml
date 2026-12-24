@@ -7,9 +7,18 @@ on:
       - "policies/**"
       - "configs/**"
       - "tests/**"
+      - "internal/**"
+      - "cmd/**"
+      - "go.mod"
+      - "go.sum"
+      - "Makefile"
       - ".github/workflows/policy-ci.yml"
   pull_request:
     branches: ["main"]
+
+# Every job only reads the repository.
+permissions:
+  contents: read
 
 jobs:
   opa-lint:
@@ -24,7 +33,7 @@ jobs:
           chmod +x /usr/local/bin/opa
 
       - name: Lint Rego policies
-        run: opa fmt --diff policies/
+        run: opa fmt --diff --fail policies/
 
       - name: Check Rego policies
         run: opa check policies/
@@ -50,11 +59,11 @@ jobs:
       - name: Vet and format check
         run: make lint
 
-      - name: Run integration tests
-        run: go test ./tests/... -v -count=1 -timeout 60s
-
-      - name: Run vulnerability simulation tests
-        run: go test ./tests/vulnerability_simulation/... -v -count=1 -timeout 60s
+      # ./... covers the unit tests in internal/ (sandbox, approval gate,
+      # identity, conductor) as well as tests/ and the vulnerability
+      # simulations, which were the only ones CI ran before.
+      - name: Run all Go tests
+        run: go test ./... -v -count=1 -timeout 180s
 
   security-scan:
     name: Static Security Analysis (govulncheck)
