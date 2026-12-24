@@ -71,6 +71,10 @@ func NewGuardrailEngine(policyDir, scopePath string) (*GuardrailEngine, error) {
 
 	modules := make([]func(*rego.Rego), 0, len(regoFiles)+1)
 	for _, f := range regoFiles {
+		// opa test files live next to the policies but are not policy.
+		if strings.HasSuffix(f, "_test.rego") {
+			continue
+		}
 		raw, err := os.ReadFile(f)
 		if err != nil {
 			return nil, fmt.Errorf("rego file read failed (%s): %w", f, err)

@@ -31,6 +31,7 @@ sequenceDiagram
         C->>T: record(decision = "deny")
         C-->>Peer: ToolResponse{error: "tool not in agent allow-list"}
     end
+    C->>C: Check that confidence is a number from 0 to 1<br/>(anything else is denied before scoring)
 
     Note over C,OPA: Ingestion and guardrails: dual-stage evaluation
     C->>G: Evaluate(EvalInput{agent_id, tool_id, tier, payload})

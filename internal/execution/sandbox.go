@@ -62,23 +62,52 @@ func resolveInSandbox(root, rel string) (string, error) {
 		return "", fmt.Errorf("could not resolve path: %w", err)
 	}
 
-	rootWithSep := root + string(filepath.Separator)
-	if absJoined != root && !strings.HasPrefix(absJoined, rootWithSep) {
+	if !withinRoot(root, absJoined) {
 		return "", fmt.Errorf("path %q escapes sandbox root", rel)
 	}
 
 	// Where the target exists, resolve symlinks too, so a link planted
-	// inside the root that points outside of it is still caught. Targets
-	// that don't exist yet (e.g. a report about to be written) fall back
-	// to the lexical check above.
+	// inside the root that points outside of it is still caught.
 	if resolved, err := filepath.EvalSymlinks(absJoined); err == nil {
-		if resolved != root && !strings.HasPrefix(resolved, rootWithSep) {
+		if !withinRoot(root, resolved) {
 			return "", fmt.Errorf("path %q escapes sandbox root via symlink", rel)
 		}
 		return resolved, nil
 	}
 
+	// The target does not exist yet (for example, a report about to be
+	// written). Resolve its deepest existing ancestor instead, so that a
+	// symlinked directory inside the root cannot redirect a new file to a
+	// location outside of it.
+	for dir := filepath.Dir(absJoined); dir != root && withinRoot(root, dir); dir = filepath.Dir(dir) {
+		resolved, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			continue
+		}
+		if !withinRoot(root, resolved) {
+			return "", fmt.Errorf("path %q escapes sandbox root via symlink", rel)
+		}
+		break
+	}
+
 	return absJoined, nil
+}
+
+// withinRoot reports whether p is root or lies beneath it. The root is
+// compared both as given and with its own symlinks resolved, so that a
+// root reached through a symlinked prefix (such as /var on macOS) still
+// matches paths that EvalSymlinks has fully resolved.
+func withinRoot(root, p string) bool {
+	roots := []string{root}
+	if resolvedRoot, err := filepath.EvalSymlinks(root); err == nil && resolvedRoot != root {
+		roots = append(roots, resolvedRoot)
+	}
+	for _, r := range roots {
+		if p == r || strings.HasPrefix(p, r+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 // RunInSandbox executes a tool call inside a restricted, time-bounded context
@@ -355,11 +384,8 @@ func handleRunTests(ctx context.Context, params json.RawMessage) (interface{}, e
 	if p.Package == "" {
 		p.Package = "./..."
 	}
-	// "./..." and "./foo/..." are legitimate Go package patterns rooted at
-	// SandboxRoot. Absolute paths or "../" segments that would walk the
-	// test invocation outside the sandbox root are rejected outright.
-	if filepath.IsAbs(p.Package) || strings.Contains(p.Package, "../") {
-		return nil, fmt.Errorf("run_tests: package pattern %q is not permitted", p.Package)
+	if err := validateTestPackage(p.Package); err != nil {
+		return nil, fmt.Errorf("run_tests: %w", err)
 	}
 
 	goBin := goBinaryPath()
@@ -388,6 +414,23 @@ func handleRunTests(ctx context.Context, params json.RawMessage) (interface{}, e
 	result["exit_code"] = 0
 	result["passed"] = true
 	return result, nil
+}
+
+// validateTestPackage accepts only relative Go package patterns rooted at
+// SandboxRoot: ".", "./...", or a pattern starting with "./" that has no
+// ".." segment. Requiring the "./" prefix also stops a value such as
+// "-toolexec=/path/to/binary" from being passed to `go test` as a flag,
+// which would run an arbitrary program.
+func validateTestPackage(pkg string) error {
+	if pkg != "." && !strings.HasPrefix(pkg, "./") {
+		return fmt.Errorf("package pattern %q is not permitted; use \".\" or a pattern starting with \"./\"", pkg)
+	}
+	for _, seg := range strings.FieldsFunc(pkg, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return fmt.Errorf("package pattern %q is not permitted; it leaves the sandbox root", pkg)
+		}
+	}
+	return nil
 }
 
 func goBinaryPath() string {

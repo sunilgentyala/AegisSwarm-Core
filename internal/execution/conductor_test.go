@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -208,5 +209,33 @@ func TestExecuteTool_HighRiskProceedsWithValidApproval(t *testing.T) {
 	}
 	if !resp.Success || resp.Escalated {
 		t.Fatalf("expected a successful response after genuine operator approval, got %+v", resp)
+	}
+}
+
+// TestExecuteTool_OutOfRangeConfidenceRejected proves that an agent cannot
+// avoid escalation by reporting a confidence above 1 (which would make Rs
+// negative) or NaN (which makes every comparison false). Without the
+// range check, both requests below would skip the human approval gate.
+func TestExecuteTool_OutOfRangeConfidenceRejected(t *testing.T) {
+	for _, conf := range []float64{1.5, -0.1, math.NaN(), math.Inf(1)} {
+		c := newTestConductor(t)
+		root := t.TempDir()
+		SandboxRoot = root
+
+		resp, err := c.ExecuteTool(context.Background(), ToolRequest{
+			AgentID:    "coder-agent-beta",
+			ToolID:     "write_file",
+			Parameters: json.RawMessage(`{"path": "x.txt", "content": "y"}`),
+			Confidence: conf,
+		})
+		if err != nil {
+			t.Fatalf("confidence %v: unexpected error: %v", conf, err)
+		}
+		if resp.Success {
+			t.Fatalf("confidence %v: expected the request to be rejected, got %+v", conf, resp)
+		}
+		if _, statErr := os.Stat(filepath.Join(root, "x.txt")); statErr == nil {
+			t.Fatalf("confidence %v: write_file ran even though confidence was out of range", conf)
+		}
 	}
 }

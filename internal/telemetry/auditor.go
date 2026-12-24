@@ -5,6 +5,7 @@ package telemetry
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -41,12 +42,21 @@ type Auditor struct {
 
 // NewAuditor constructs an Auditor using the AEGIS_AUDIT_KEY env variable
 // as the HMAC secret. In production, source this from a KMS-backed secret store.
+//
+// If AEGIS_AUDIT_KEY is not set, a random 32-byte key is generated for this
+// process. A fixed fallback key published in source code would let anyone
+// forge valid-looking audit records; a random key keeps them unforgeable,
+// at the cost that they cannot be verified after the process exits.
 func NewAuditor() *Auditor {
+	logger, _ := zap.NewProduction()
 	key := []byte(os.Getenv("AEGIS_AUDIT_KEY"))
 	if len(key) == 0 {
-		key = []byte("changeme-replace-with-kms-secret")
+		key = make([]byte, 32)
+		if _, err := rand.Read(key); err != nil {
+			panic(fmt.Sprintf("audit HMAC key generation failed: %v", err))
+		}
+		logger.Warn("AEGIS_AUDIT_KEY is not set; using a random per-process HMAC key, so audit records cannot be verified after this process exits")
 	}
-	logger, _ := zap.NewProduction()
 	return &Auditor{logger: logger, hmacKey: key}
 }
 

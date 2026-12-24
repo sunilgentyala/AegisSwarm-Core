@@ -352,3 +352,65 @@ func writeTempGoModule(t *testing.T, dir, testFileContent string) {
 		t.Fatalf("writing test fixture: %v", err)
 	}
 }
+
+// TestResolveInSandbox_NewFileUnderSymlinkedDirRejected proves that a file
+// which does not exist yet cannot be written through a symlinked directory
+// that points outside the sandbox root. EvalSymlinks fails on the missing
+// file itself, so the check has to resolve the existing parent instead.
+func TestResolveInSandbox_NewFileUnderSymlinkedDirRejected(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	withSandboxRoot(t, root)
+
+	if err := os.Symlink(outside, filepath.Join(root, "escape")); err != nil {
+		t.Skipf("symlinks not supported here: %v", err)
+	}
+
+	params, _ := json.Marshal(map[string]string{"path": "escape/planted.txt", "content": "pwned"})
+	if _, err := handleWriteFile(context.Background(), params); err == nil {
+		t.Error("expected write_file through a symlinked directory to be rejected")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "planted.txt")); err == nil {
+		t.Error("write_file created a file outside the sandbox root via a symlinked directory")
+	}
+
+	if err := os.Symlink(outside, filepath.Join(root, "reports")); err != nil {
+		t.Fatal(err)
+	}
+	reportParams, _ := json.Marshal(map[string]string{"name": "report.md", "content": "x"})
+	if _, err := handleGenerateReport(context.Background(), reportParams); err == nil {
+		t.Error("expected generate_report through a symlinked reports directory to be rejected")
+	}
+}
+
+// TestResolveInSandbox_NewFileInRealSubdirAllowed makes sure the symlink
+// check above does not reject ordinary new files in nested directories.
+func TestResolveInSandbox_NewFileInRealSubdirAllowed(t *testing.T) {
+	root := t.TempDir()
+	withSandboxRoot(t, root)
+	if err := os.MkdirAll(filepath.Join(root, "a", "b"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	params, _ := json.Marshal(map[string]string{"path": "a/b/c/new.txt", "content": "ok"})
+	if _, err := handleWriteFile(context.Background(), params); err != nil {
+		t.Fatalf("expected a new file in a real subdirectory to be allowed: %v", err)
+	}
+}
+
+// TestHandleRunTests_RejectsFlagsAndTraversal proves that the package
+// argument cannot smuggle a `go test` flag such as -toolexec (which runs an
+// arbitrary program) or walk out of the sandbox root.
+func TestHandleRunTests_RejectsFlagsAndTraversal(t *testing.T) {
+	withSandboxRoot(t, t.TempDir())
+	for _, pkg := range []string{"-toolexec=/bin/sh", "-exec=/bin/sh", "/etc", "..", "./../outside", "./a/../../b", "sub/pkg", `.\..\outside`} {
+		params, _ := json.Marshal(map[string]string{"package": pkg})
+		if _, err := handleRunTests(context.Background(), params); err == nil {
+			t.Errorf("package %q: expected run_tests to reject it", pkg)
+		}
+	}
+	for _, pkg := range []string{".", "./...", "./internal/...", "./pkg"} {
+		if err := validateTestPackage(pkg); err != nil {
+			t.Errorf("package %q: expected it to be accepted, got %v", pkg, err)
+		}
+	}
+}

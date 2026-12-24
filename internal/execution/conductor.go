@@ -154,6 +154,19 @@ func (c *Conductor) ExecuteTool(ctx context.Context, req ToolRequest) (*ToolResp
 		return &ToolResponse{ToolID: req.ToolID, Error: "tool not in agent allow-list"}, nil
 	}
 
+	// P_conf is reported by the agent itself. A value above 1 makes Rs
+	// negative and a NaN makes every comparison false, either of which
+	// would let an agent talk its way past escalation. Reject anything
+	// outside [0, 1] instead of scoring it.
+	if math.IsNaN(req.Confidence) || req.Confidence < 0 || req.Confidence > 1 {
+		c.logger.Warn("tool blocked: confidence out of range",
+			zap.String("agent", req.AgentID),
+			zap.String("tool", req.ToolID),
+			zap.Float64("p_conf", req.Confidence))
+		c.record(req, "deny", 0)
+		return &ToolResponse{ToolID: req.ToolID, Error: "confidence must be a number between 0 and 1"}, nil
+	}
+
 	// Evaluate OPA guardrails
 	decision, err := c.guardrails.Evaluate(ctx, guardrails.EvalInput{
 		AgentID: req.AgentID,

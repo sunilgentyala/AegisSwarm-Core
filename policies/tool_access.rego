@@ -3,6 +3,8 @@ package aegisswarm.guardrail
 # AegisSwarm OPA Network Access Control Policy
 # Controls which tools an agent may use to reach external network resources.
 # Every outbound call must be explicitly declared in the tool scope manifest.
+# autonomy_tiers.rego consults deny_external_access before it allows any
+# tool, so these rules apply to every tier.
 
 import rego.v1
 
@@ -14,15 +16,15 @@ deny_external_access if {
 
 # Deny tool calls that embed IP literals (potential SSRF vectors)
 deny_external_access if {
-	contains(input.payload, "169.254.") # AWS metadata endpoint
+	contains(lower(input.payload), "169.254.") # cloud instance metadata endpoint
 }
 
 deny_external_access if {
-	contains(input.payload, "::1") # IPv6 loopback
+	contains(lower(input.payload), "::1") # IPv6 loopback
 }
 
 deny_external_access if {
-	contains(input.payload, "localhost")
+	contains(lower(input.payload), "localhost")
 }
 
 approved_external_destination(req) if {
