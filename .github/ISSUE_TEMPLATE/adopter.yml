@@ -1,0 +1,75 @@
+name: Add me to ADOPTERS
+description: List your organization, course or yourself as an AegisSwarm-Core user in ADOPTERS.md (public).
+title: "Add <organization> to ADOPTERS.md"
+labels: [adopter]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for using AegisSwarm-Core. Everything you write here is public and will be copied into [ADOPTERS.md](https://github.com/sunilgentyala/AegisSwarm-Core/blob/main/ADOPTERS.md). Please do not include secrets, internal hostnames, or security architecture details you would not publish.
+  - type: input
+    id: organization
+    attributes:
+      label: Organization or name
+      description: Company, university, lab, or your own name.
+      placeholder: Example Corp
+    validations:
+      required: true
+  - type: input
+    id: link
+    attributes:
+      label: Link for the name
+      description: Your organization's or your own public page.
+      placeholder: https://example.edu
+  - type: dropdown
+    id: type
+    attributes:
+      label: Type
+      options:
+        - Company
+        - University
+        - Research group
+        - Government
+        - Nonprofit
+        - Individual
+    validations:
+      required: true
+  - type: textarea
+    id: usage
+    attributes:
+      label: How you use AegisSwarm-Core
+      description: One or two sentences. Which parts (ingestion gateway, Aegis-Identity, OPA policies, escalation runtime, vulnerability simulations, or the architecture as a reference)?
+    validations:
+      required: true
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Stage
+      options:
+        - Production
+        - Pilot
+        - Evaluation
+        - Teaching
+        - Research
+    validations:
+      required: true
+  - type: input
+    id: since
+    attributes:
+      label: Using since
+      description: Month and year, as YYYY-MM.
+      placeholder: "2026-09"
+    validations:
+      required: true
+  - type: input
+    id: reference
+    attributes:
+      label: Public reference (optional)
+      description: A paper, course page, blog post or talk that mentions AegisSwarm-Core, or a contact who is happy to answer questions.
+  - type: checkboxes
+    id: consent
+    attributes:
+      label: Permission
+      options:
+        - label: I belong to this organization or have permission to name it, and I understand this entry will be public.
+          required: true
