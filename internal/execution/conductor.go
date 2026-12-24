@@ -12,6 +12,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.uber.org/zap"
 
 	"github.com/sunilgentyala/aegisswarm-core/internal/guardrails"
@@ -25,6 +28,13 @@ type ToolRequest struct {
 	ToolID     string          `json:"tool_id"`
 	Parameters json.RawMessage `json:"parameters"`
 	Confidence float64         `json:"confidence"` // P_conf in the Rs formula
+	// Tokens is the model token cost of this step, charged against the
+	// agent's session budget (max_token_budget in the manifest).
+	Tokens int `json:"tokens,omitempty"`
+	// Intent is the agent's one-line statement of why it wants this tool.
+	// When a GoalVerifier is configured it must align with the agent's
+	// registered goals, or the call is denied.
+	Intent string `json:"intent,omitempty"`
 }
 
 // ToolResponse carries the outcome of an executed tool invocation.
@@ -46,7 +56,15 @@ type AgentConfig struct {
 	EscalationThreshold     float64  `json:"escalation_threshold"`
 	SessionTTLSeconds       int      `json:"session_ttl_seconds"`
 	RequireHumanApprovalFor []string `json:"require_human_approval_for"`
+	// MaxConfidence caps the self-reported P_conf used in the Rs formula,
+	// so an agent cannot score its own requests as risk-free. Zero means
+	// DefaultMaxConfidence.
+	MaxConfidence float64 `json:"max_confidence"`
 }
+
+// DefaultMaxConfidence is the P_conf cap applied when an agent's manifest
+// entry sets no max_confidence. With it, Rs is never below 10% of C_impact.
+const DefaultMaxConfidence = 0.9
 
 // Conductor routes agent tool requests through identity verification,
 // guardrail evaluation, and escalation logic before allowing execution.
@@ -60,6 +78,9 @@ type Conductor struct {
 	approvals       *ApprovalGate
 	approvalTimeout time.Duration
 	auditor         *telemetry.Auditor
+	goals           *guardrails.GoalVerifier
+	callLog         map[string][]time.Time // agent|tool -> recent call times, for rate limits
+	now             func() time.Time
 }
 
 // NewConductor reads the agent manifest and wires up the runtime.
@@ -91,7 +112,28 @@ func NewConductor(manifestPath string, idMgr *identity.SPIFFEManager, gr *guardr
 		logger:          logger,
 		approvalTimeout: 5 * time.Minute,
 		auditor:         telemetry.NewAuditor(),
+		callLog:         make(map[string][]time.Time),
+		now:             time.Now,
 	}, nil
+}
+
+// SetGoalVerifier turns on goal drift checking: every request must then
+// carry an Intent that matches the agent's registered goals.
+func (c *Conductor) SetGoalVerifier(v *guardrails.GoalVerifier) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.goals = v
+}
+
+// StartSession discards an agent's current session, so its next request
+// opens a fresh one with a full token budget and a new TTL.
+func (c *Conductor) StartSession(agentID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if sess, ok := c.sessions[agentID]; ok {
+		sess.Terminate()
+		delete(c.sessions, agentID)
+	}
 }
 
 // SetAuditor overrides the default Auditor (see telemetry.NewAuditor),
@@ -133,25 +175,54 @@ func (c *Conductor) AgentTier(agentID string) int {
 	return 0
 }
 
-// ExecuteTool is the single choke point for all agent tool calls.
-// It applies the Rs = C_impact * (1 - P_conf) risk metric to decide
-// whether to execute immediately, escalate, or block.
+// ExecuteTool is the single choke point for all agent tool calls. In
+// order, it checks that the request comes from the agent it names (via
+// the verified SPIFFE identity on ctx), the agent's allow-list, the
+// reported confidence, goal alignment, the guardrails and OPA, the tool's
+// rate limit and the agent's session budget. It then applies the
+// Rs = C_impact * (1 - P_conf) risk metric, plus the mandatory approval
+// rules, to decide whether to execute immediately or wait for a human.
+//
+// ctx must come from identity.SPIFFEManager.AuthenticatedContext. A
+// request on a context with no verified identity, or whose agent_id
+// differs from the verified one, is denied.
 func (c *Conductor) ExecuteTool(ctx context.Context, req ToolRequest) (*ToolResponse, error) {
+	ctx, span := otel.Tracer("github.com/sunilgentyala/aegisswarm-core").Start(ctx, "aegisswarm.ExecuteTool")
+	defer span.End()
+	span.SetAttributes(attribute.String("aegisswarm.agent_id", req.AgentID), attribute.String("aegisswarm.tool_id", req.ToolID))
+
 	c.mu.RLock()
 	cfg, ok := c.agents[req.AgentID]
+	goals := c.goals
 	c.mu.RUnlock()
 
 	if !ok {
 		return nil, fmt.Errorf("unknown agent: %s", req.AgentID)
 	}
 
+	deny := func(reason string, rs float64) (*ToolResponse, error) {
+		c.logger.Warn("tool call denied",
+			zap.String("agent", req.AgentID),
+			zap.String("tool", req.ToolID),
+			zap.String("reason", reason))
+		span.SetAttributes(attribute.String("aegisswarm.decision", "deny"))
+		c.record(req, "deny", rs)
+		return &ToolResponse{ToolID: req.ToolID, Error: reason}, nil
+	}
+
+	// Bind the request to the agent that actually connected. Without this,
+	// any caller could name a more privileged agent in agent_id.
+	peer, verified := identity.VerifiedAgentID(ctx)
+	if !verified {
+		return deny("no verified agent identity on this request (fail closed)", 0)
+	}
+	if peer != req.AgentID {
+		return deny(fmt.Sprintf("agent_id %q does not match the verified identity %q", req.AgentID, peer), 0)
+	}
+
 	// Enforce tool allow-list before anything else
 	if !c.toolPermitted(cfg, req.ToolID) {
-		c.logger.Warn("tool blocked by allow-list",
-			zap.String("agent", req.AgentID),
-			zap.String("tool", req.ToolID))
-		c.record(req, "deny", 0)
-		return &ToolResponse{ToolID: req.ToolID, Error: "tool not in agent allow-list"}, nil
+		return deny("tool not in agent allow-list", 0)
 	}
 
 	// P_conf is reported by the agent itself. A value above 1 makes Rs
@@ -159,12 +230,16 @@ func (c *Conductor) ExecuteTool(ctx context.Context, req ToolRequest) (*ToolResp
 	// would let an agent talk its way past escalation. Reject anything
 	// outside [0, 1] instead of scoring it.
 	if math.IsNaN(req.Confidence) || req.Confidence < 0 || req.Confidence > 1 {
-		c.logger.Warn("tool blocked: confidence out of range",
-			zap.String("agent", req.AgentID),
-			zap.String("tool", req.ToolID),
-			zap.Float64("p_conf", req.Confidence))
-		c.record(req, "deny", 0)
-		return &ToolResponse{ToolID: req.ToolID, Error: "confidence must be a number between 0 and 1"}, nil
+		return deny("confidence must be a number between 0 and 1", 0)
+	}
+	if req.Tokens < 0 {
+		return deny("tokens must not be negative", 0)
+	}
+
+	if goals != nil {
+		if err := goals.VerifyAction(req.AgentID, req.Intent); err != nil {
+			return deny(err.Error(), 0)
+		}
 	}
 
 	// Evaluate OPA guardrails
@@ -174,42 +249,62 @@ func (c *Conductor) ExecuteTool(ctx context.Context, req ToolRequest) (*ToolResp
 		Tier:    cfg.AutonomyTier,
 		Payload: req.Parameters,
 	})
-	if err != nil || !decision.Allow {
+	if err != nil {
+		return deny(err.Error(), 0)
+	}
+	if !decision.Allow {
 		reason := "OPA guardrail denial"
-		if err != nil {
-			reason = err.Error()
-		} else if decision.Reason != "" {
+		if decision.Reason != "" {
 			reason = decision.Reason
 		}
-		c.logger.Warn("tool blocked by OPA guardrail",
-			zap.String("agent", req.AgentID),
-			zap.String("tool", req.ToolID),
-			zap.String("reason", reason))
-		c.record(req, "deny", 0)
-		return &ToolResponse{ToolID: req.ToolID, Error: reason}, nil
+		return deny(reason, 0)
 	}
 
-	// Compute dynamic risk score Rs = C_impact * (1 - P_conf)
+	if !c.allowRate(req.AgentID, req.ToolID, decision.RateLimitPerMinute) {
+		return deny(fmt.Sprintf("rate limit of %d calls per minute exceeded for %s", *decision.RateLimitPerMinute, req.ToolID), 0)
+	}
+
+	sess := c.session(cfg)
+	if !sess.IsAlive() {
+		return deny("agent session has expired or was terminated; start a new session", 0)
+	}
+	if cfg.MaxTokenBudget > 0 && req.Tokens > sess.RemainingBudget() {
+		return deny(fmt.Sprintf("token budget exceeded: %d requested, %d remaining", req.Tokens, sess.RemainingBudget()), 0)
+	}
+
+	// Compute dynamic risk score Rs = C_impact * (1 - P_conf), with the
+	// agent's self-reported confidence capped so it can never claim zero risk.
+	maxConf := cfg.MaxConfidence
+	if maxConf <= 0 || maxConf > 1 {
+		maxConf = DefaultMaxConfidence
+	}
+	pConf := math.Min(req.Confidence, maxConf)
 	cImpact := decision.CImpact
-	rs := cImpact * (1.0 - req.Confidence)
+	rs := cImpact * (1.0 - pConf)
 	rs = math.Round(rs*1000) / 1000
 
 	c.logger.Info("risk score computed",
 		zap.String("agent", req.AgentID),
 		zap.String("tool", req.ToolID),
 		zap.Float64("c_impact", cImpact),
-		zap.Float64("p_conf", req.Confidence),
+		zap.Float64("p_conf_reported", req.Confidence),
+		zap.Float64("p_conf_used", pConf),
 		zap.Float64("rs", rs))
 	telemetry.RiskScoreHistogram.WithLabelValues(req.AgentID, req.ToolID).Observe(rs)
+	span.SetAttributes(attribute.Float64("aegisswarm.rs", rs))
 
-	// Escalate to human operator if Rs breaches the agent's configured threshold
-	if rs >= cfg.EscalationThreshold {
+	// Escalate to a human operator if Rs breaches the agent's threshold,
+	// or if a rule makes approval mandatory for this agent and tool.
+	mandatory := c.mandatoryApprovalReason(cfg, req.ToolID, decision)
+	if rs >= cfg.EscalationThreshold || mandatory != "" {
 		c.logger.Warn("escalation triggered",
 			zap.String("agent", req.AgentID),
 			zap.Float64("rs", rs),
-			zap.Float64("threshold", cfg.EscalationThreshold))
+			zap.Float64("threshold", cfg.EscalationThreshold),
+			zap.String("mandatory_reason", mandatory))
 		telemetry.EscalationTotal.WithLabelValues(req.AgentID).Inc()
 		if err := c.requestHumanApproval(ctx, req, rs); err != nil {
+			span.SetAttributes(attribute.String("aegisswarm.decision", "escalate_denied"))
 			c.record(req, "escalate_denied", rs)
 			return &ToolResponse{
 				ToolID:    req.ToolID,
@@ -219,8 +314,90 @@ func (c *Conductor) ExecuteTool(ctx context.Context, req ToolRequest) (*ToolResp
 		}
 	}
 
+	if cfg.MaxTokenBudget > 0 {
+		if err := sess.ConsumeTokens(req.Tokens); err != nil {
+			return deny(err.Error(), rs)
+		}
+		telemetry.TokenBudgetRemaining.WithLabelValues(req.AgentID, sess.SessionID).Set(float64(sess.RemainingBudget()))
+	}
+
+	span.SetAttributes(attribute.String("aegisswarm.decision", "allow"))
 	c.record(req, "allow", rs)
 	return c.dispatch(ctx, req)
+}
+
+// mandatoryApprovalReason returns why this call must wait for a human
+// regardless of its risk score, or "" if no rule applies:
+//   - the tool's requires_approval_above_tier is below the agent's tier;
+//   - the agent's require_human_approval_for lists the tool or one of its
+//     categories;
+//   - the tool executes sandbox code and the agent can also write files
+//     to the sandbox, which together amount to running arbitrary code.
+func (c *Conductor) mandatoryApprovalReason(cfg *AgentConfig, toolID string, d *guardrails.EvalDecision) string {
+	if d.RequiresApprovalAboveTier != nil && cfg.AutonomyTier > *d.RequiresApprovalAboveTier {
+		return fmt.Sprintf("%s requires approval above tier %d", toolID, *d.RequiresApprovalAboveTier)
+	}
+	for _, need := range cfg.RequireHumanApprovalFor {
+		if need == toolID {
+			return fmt.Sprintf("agent requires approval for %s", toolID)
+		}
+		for _, cat := range d.Categories {
+			if need == cat {
+				return fmt.Sprintf("agent requires approval for %s actions", cat)
+			}
+		}
+	}
+	if d.ExecutesCode {
+		for _, t := range cfg.AllowedTools {
+			if t != toolID && c.toolPermitted(cfg, t) && c.guardrails.WritesSandbox(t) {
+				return fmt.Sprintf("separation of duties: %s executes code and the agent can also write files with %s", toolID, t)
+			}
+		}
+	}
+	return ""
+}
+
+// allowRate records a call for agent and tool and reports whether it fits
+// within limit calls per rolling minute. A nil limit means no limit.
+func (c *Conductor) allowRate(agentID, toolID string, limit *int) bool {
+	if limit == nil {
+		return true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := agentID + "|" + toolID
+	now := c.now()
+	cutoff := now.Add(-time.Minute)
+	kept := c.callLog[key][:0]
+	for _, t := range c.callLog[key] {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) >= *limit {
+		c.callLog[key] = kept
+		return false
+	}
+	c.callLog[key] = append(kept, now)
+	return true
+}
+
+// session returns the agent's current session, opening one on first use
+// with the manifest's token budget and TTL.
+func (c *Conductor) session(cfg *AgentConfig) *identity.SessionState {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if sess, ok := c.sessions[cfg.ID]; ok {
+		return sess
+	}
+	ttl := cfg.SessionTTLSeconds
+	if ttl <= 0 {
+		ttl = int(identity.DefaultTTL / time.Second)
+	}
+	sess := identity.NewSession(uuid.New().String(), cfg.ID, cfg.AutonomyTier, cfg.MaxTokenBudget, ttl)
+	c.sessions[cfg.ID] = sess
+	telemetry.SessionsActive.Set(float64(len(c.sessions)))
+	return sess
 }
 
 // record writes an HMAC-signed audit entry and increments the

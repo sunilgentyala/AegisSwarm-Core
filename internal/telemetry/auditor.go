@@ -10,7 +10,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -38,6 +40,44 @@ type AuditRecord struct {
 type Auditor struct {
 	logger  *zap.Logger
 	hmacKey []byte
+
+	mu  sync.Mutex
+	out io.Writer // optional JSON-lines sink for signed records
+}
+
+// SetOutput makes the Auditor append every signed record to w as one JSON
+// line, exactly as signed, so Verify can check it later. The runtime
+// points this at an append-only file outside the sandbox root.
+func (a *Auditor) SetOutput(w io.Writer) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.out = w
+}
+
+// sign returns the HMAC of the record with its HMAC field empty.
+func (a *Auditor) sign(record AuditRecord) (string, error) {
+	record.HMAC = ""
+	body, err := json.Marshal(record)
+	if err != nil {
+		return "", err
+	}
+	mac := hmac.New(sha256.New, a.hmacKey)
+	mac.Write(body)
+	return hex.EncodeToString(mac.Sum(nil)), nil
+}
+
+// Verify reports whether line is a record this Auditor signed and that
+// has not been changed since. It needs the same HMAC key that wrote it.
+func (a *Auditor) Verify(line []byte) (bool, error) {
+	var record AuditRecord
+	if err := json.Unmarshal(line, &record); err != nil {
+		return false, fmt.Errorf("parse audit record: %w", err)
+	}
+	want, err := a.sign(record)
+	if err != nil {
+		return false, err
+	}
+	return hmac.Equal([]byte(want), []byte(record.HMAC)), nil
 }
 
 // NewAuditor constructs an Auditor using the AEGIS_AUDIT_KEY env variable
@@ -75,15 +115,22 @@ func (a *Auditor) WriteRecord(agentID, sessionID, toolID, decision string, riskS
 		Payload:   json.RawMessage(fmt.Sprintf("%q", hashHex)),
 	}
 
-	recordJSON, err := json.Marshal(record)
+	sig, err := a.sign(record)
 	if err != nil {
 		a.logger.Error("audit record marshal failed", zap.Error(err))
 		return
 	}
+	record.HMAC = sig
 
-	mac := hmac.New(sha256.New, a.hmacKey)
-	mac.Write(recordJSON)
-	record.HMAC = hex.EncodeToString(mac.Sum(nil))
+	a.mu.Lock()
+	if a.out != nil {
+		if line, err := json.Marshal(record); err == nil {
+			if _, err := a.out.Write(append(line, '\n')); err != nil {
+				a.logger.Error("audit record write failed", zap.Error(err))
+			}
+		}
+	}
+	a.mu.Unlock()
 
 	a.logger.Info("audit",
 		zap.String("agent_id", agentID),

@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -53,8 +54,26 @@ var (
 	})
 )
 
-// ServeMetrics starts a Prometheus /metrics endpoint on addr (e.g., ":9090").
-func ServeMetrics(addr string) {
-	http.Handle("/metrics", promhttp.Handler())
-	go http.ListenAndServe(addr, nil) //nolint:errcheck
+// ServeMetrics starts a Prometheus /metrics endpoint on addr (for example
+// "127.0.0.1:9090") on its own mux, with timeouts so slow clients cannot
+// hold connections open. It returns the server so the caller can shut it
+// down, and reports listen errors through errFn.
+func ServeMetrics(addr string, errFn func(error)) *http.Server {
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", promhttp.Handler())
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    16 << 10,
+	}
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed && errFn != nil {
+			errFn(err)
+		}
+	}()
+	return srv
 }

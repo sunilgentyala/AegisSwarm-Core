@@ -14,16 +14,21 @@ deny_external_access if {
 	not approved_external_destination(input)
 }
 
-# Deny tool calls that embed IP literals (potential SSRF vectors)
+# Deny network tool calls that embed internal destinations (SSRF vectors).
+# The Go guardrail engine also parses URLs in the payload and rejects
+# loopback, private and link-local hosts, including integer IP forms.
 deny_external_access if {
+	input.tool_id in network_tools
 	contains(lower(input.payload), "169.254.") # cloud instance metadata endpoint
 }
 
 deny_external_access if {
+	input.tool_id in network_tools
 	contains(lower(input.payload), "::1") # IPv6 loopback
 }
 
 deny_external_access if {
+	input.tool_id in network_tools
 	contains(lower(input.payload), "localhost")
 }
 
@@ -36,3 +41,7 @@ external_tools := {
 	"external_api_call",
 	"external_transfer",
 }
+
+# Tools that open network connections. Keep in step with "network": true
+# in configs/tool_scopes.json.
+network_tools := external_tools | {"call_agent"}

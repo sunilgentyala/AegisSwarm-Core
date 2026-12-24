@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/x509"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -108,6 +109,52 @@ func (m *SPIFFEManager) ValidatePeer(peerCert *x509.Certificate) error {
 	}
 
 	return nil
+}
+
+// agentPathPrefix is the SPIFFE ID path under which agent identities are
+// issued, as in spiffe://aegisswarm.enterprise.local/aegisswarm/agent/<id>.
+const agentPathPrefix = "/aegisswarm/agent/"
+
+// VerifyPeerAgent validates peerCert with ValidatePeer and returns the
+// agent ID carried in its SPIFFE ID path. The agent ID comes only from a
+// certificate whose chain has been verified, never from the caller.
+func (m *SPIFFEManager) VerifyPeerAgent(peerCert *x509.Certificate) (string, error) {
+	if err := m.ValidatePeer(peerCert); err != nil {
+		return "", err
+	}
+	path := peerCert.URIs[0].Path
+	if !strings.HasPrefix(path, agentPathPrefix) {
+		return "", fmt.Errorf("peer SPIFFE ID path %q is not an agent identity", path)
+	}
+	agentID := strings.TrimPrefix(path, agentPathPrefix)
+	if agentID == "" || strings.Contains(agentID, "/") {
+		return "", fmt.Errorf("peer SPIFFE ID path %q does not name exactly one agent", path)
+	}
+	return agentID, nil
+}
+
+// verifiedPeerKey is unexported, so only this package can attach a
+// verified identity to a context, and only through AuthenticatedContext.
+type verifiedPeerKey struct{}
+
+// AuthenticatedContext verifies peerCert and returns a child context that
+// carries the peer's agent ID. The transport layer calls this once per
+// mTLS connection, and execution.Conductor reads the identity back with
+// VerifiedAgentID to make sure a request's agent_id matches the agent
+// that actually connected.
+func (m *SPIFFEManager) AuthenticatedContext(ctx context.Context, peerCert *x509.Certificate) (context.Context, error) {
+	agentID, err := m.VerifyPeerAgent(peerCert)
+	if err != nil {
+		return nil, err
+	}
+	return context.WithValue(ctx, verifiedPeerKey{}, agentID), nil
+}
+
+// VerifiedAgentID returns the agent ID that AuthenticatedContext attached
+// to ctx, and false if the context carries no verified identity.
+func VerifiedAgentID(ctx context.Context) (string, bool) {
+	id, ok := ctx.Value(verifiedPeerKey{}).(string)
+	return id, ok && id != ""
 }
 
 // Close releases SPIRE Workload API resources.

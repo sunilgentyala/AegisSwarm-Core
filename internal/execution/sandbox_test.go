@@ -414,3 +414,40 @@ func TestHandleRunTests_RejectsFlagsAndTraversal(t *testing.T) {
 		}
 	}
 }
+
+// TestCheckSandboxIsolation proves the runtime refuses a sandbox root that
+// contains the files that govern the agents.
+func TestCheckSandboxIsolation(t *testing.T) {
+	root := t.TempDir()
+	policies := filepath.Join(root, "policies")
+	if err := os.MkdirAll(policies, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckSandboxIsolation(root, policies); err == nil {
+		t.Fatal("expected a policies directory inside the sandbox root to be refused")
+	}
+	if err := CheckSandboxIsolation(filepath.Join(root, "workspace"), policies, ""); err != nil {
+		t.Fatalf("expected a separate workspace to pass, got %v", err)
+	}
+}
+
+// TestHandleQueryAuditLog_ReadsConfiguredPath proves query_audit_log reads
+// AuditLogPath, which lives outside the sandbox root.
+func TestHandleQueryAuditLog_ReadsConfiguredPath(t *testing.T) {
+	withSandboxRoot(t, t.TempDir())
+	logPath := filepath.Join(t.TempDir(), "audit.log")
+	if err := os.WriteFile(logPath, []byte("{\"a\":1}\n{\"a\":2}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := AuditLogPath
+	AuditLogPath = logPath
+	t.Cleanup(func() { AuditLogPath = prev })
+
+	out, err := handleQueryAuditLog(context.Background(), json.RawMessage(`{"limit": 1}`))
+	if err != nil {
+		t.Fatalf("query_audit_log: %v", err)
+	}
+	if m := out.(map[string]interface{}); m["count"] != 1 {
+		t.Fatalf("expected 1 entry, got %+v", m)
+	}
+}

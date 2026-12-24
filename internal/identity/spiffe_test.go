@@ -216,3 +216,51 @@ func TestValidatePeer_RejectsNilCertificate(t *testing.T) {
 		t.Fatal("SECURITY FAILURE: a nil peer certificate was accepted")
 	}
 }
+
+// TestAuthenticatedContext_CarriesAgentFromVerifiedCertificate proves the
+// agent ID attached to a context is read from a verified certificate.
+func TestAuthenticatedContext_CarriesAgentFromVerifiedCertificate(t *testing.T) {
+	ca := newTestCA(t, "aegisswarm-test-root")
+	mgr, err := NewSPIFFEManager(context.Background(), "conductor", ca.pool)
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	leaf := ca.issueLeaf(t, "spiffe://"+SVIDAudience+"/aegisswarm/agent/coder-agent-beta", 10)
+
+	ctx, err := mgr.AuthenticatedContext(context.Background(), leaf)
+	if err != nil {
+		t.Fatalf("authenticated context: %v", err)
+	}
+	if id, ok := VerifiedAgentID(ctx); !ok || id != "coder-agent-beta" {
+		t.Fatalf("expected verified agent coder-agent-beta, got %q (ok=%v)", id, ok)
+	}
+	if _, ok := VerifiedAgentID(context.Background()); ok {
+		t.Fatal("a plain context must not carry a verified agent identity")
+	}
+}
+
+// TestAuthenticatedContext_RejectsForgedAndNonAgentIdentities proves that
+// no context is produced for a self-signed certificate or for a SPIFFE ID
+// that does not name an agent.
+func TestAuthenticatedContext_RejectsForgedAndNonAgentIdentities(t *testing.T) {
+	ca := newTestCA(t, "aegisswarm-test-root")
+	mgr, err := NewSPIFFEManager(context.Background(), "conductor", ca.pool)
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+
+	forged := newSelfSignedLeaf(t, "spiffe://"+SVIDAudience+"/aegisswarm/agent/orchestrator-alpha")
+	if _, err := mgr.AuthenticatedContext(context.Background(), forged); err == nil {
+		t.Error("expected a self-signed certificate to be rejected")
+	}
+	for i, uri := range []string{
+		"spiffe://" + SVIDAudience + "/aegisswarm/service/db",
+		"spiffe://" + SVIDAudience + "/aegisswarm/agent/",
+		"spiffe://" + SVIDAudience + "/aegisswarm/agent/a/b",
+	} {
+		leaf := ca.issueLeaf(t, uri, int64(20+i))
+		if _, err := mgr.AuthenticatedContext(context.Background(), leaf); err == nil {
+			t.Errorf("expected %s to be rejected as an agent identity", uri)
+		}
+	}
+}

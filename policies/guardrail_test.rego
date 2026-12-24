@@ -25,7 +25,11 @@ test_metadata_endpoint_denied if {
 }
 
 test_localhost_denied_case_insensitive if {
-	not guardrail.decision.allow with input as {"agent_id": "a", "tool_id": "read_file", "tier": 3, "payload": "{\"url\": \"http://LocalHost:8080/admin\"}"}
+	not guardrail.decision.allow with input as {"agent_id": "a", "tool_id": "call_agent", "tier": 3, "payload": "{\"url\": \"http://LocalHost:8080/admin\"}"}
+}
+
+test_localhost_in_file_content_allowed if {
+	guardrail.decision.allow with input as {"agent_id": "a", "tool_id": "write_file", "tier": 2, "payload": "{\"path\": \"README.md\", \"content\": \"Open http://localhost:8080\"}"}
 }
 
 test_tier3_external_api_call_allowed if {

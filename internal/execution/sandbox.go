@@ -18,9 +18,10 @@ const defaultSandboxTimeoutSeconds = 30
 // generate_report, query_audit_log) is permitted to operate within. Any
 // caller-supplied path that would resolve outside this root (via an
 // absolute path, a "../" traversal, or a symlink that escapes it) is
-// rejected by resolveInSandbox before any I/O happens. It defaults to the
-// process working directory and can be pointed elsewhere with
-// AEGISSWARM_SANDBOX_ROOT for deployment-specific configuration.
+// rejected by resolveInSandbox before any I/O happens. It defaults to a
+// "workspace" directory under the process working directory, never the
+// working directory itself, which holds the policies and configs, and can
+// be pointed elsewhere with AEGISSWARM_SANDBOX_ROOT.
 var SandboxRoot = resolveSandboxRoot()
 
 func resolveSandboxRoot() string {
@@ -28,9 +29,9 @@ func resolveSandboxRoot() string {
 	if root == "" {
 		wd, err := os.Getwd()
 		if err != nil {
-			return "."
+			return "workspace"
 		}
-		root = wd
+		root = filepath.Join(wd, "workspace")
 	}
 	abs, err := filepath.Abs(root)
 	if err != nil {
@@ -91,6 +92,29 @@ func resolveInSandbox(root, rel string) (string, error) {
 	}
 
 	return absJoined, nil
+}
+
+// CheckSandboxIsolation returns an error if any of the protected paths
+// (policies, configs, the audit log, the trust bundle) lies inside root.
+// An agent with write_file could otherwise rewrite the very files that
+// govern it, and the change would take effect at the next start.
+func CheckSandboxIsolation(root string, protected ...string) error {
+	for _, p := range protected {
+		if p == "" {
+			continue
+		}
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return fmt.Errorf("resolve %s: %w", p, err)
+		}
+		if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+			abs = resolved
+		}
+		if withinRoot(root, abs) {
+			return fmt.Errorf("%s is inside the sandbox root %s; set AEGISSWARM_SANDBOX_ROOT to a separate directory", p, root)
+		}
+	}
+	return nil
 }
 
 // withinRoot reports whether p is root or lies beneath it. The root is
@@ -275,6 +299,12 @@ func handleListDirectory(ctx context.Context, params json.RawMessage) (interface
 	return map[string]interface{}{"path": p.Path, "entries": names}, nil
 }
 
+// AuditLogPath, when set, is the audit log that query_audit_log reads. The
+// runtime points it at the file telemetry.Auditor writes, outside the
+// sandbox root, so agents can read the trail but not rewrite it. When it
+// is empty, query_audit_log falls back to audit.log inside SandboxRoot.
+var AuditLogPath string
+
 // auditLogRelativePath is the default location, relative to SandboxRoot,
 // of the append-only JSON-lines audit log that query_audit_log reads. It
 // is resolved through resolveInSandbox exactly like a caller-supplied
@@ -295,9 +325,13 @@ func handleQueryAuditLog(ctx context.Context, params json.RawMessage) (interface
 		}
 	}
 
-	full, err := resolveInSandbox(SandboxRoot, auditLogRelativePath)
-	if err != nil {
-		return nil, fmt.Errorf("query_audit_log: %w", err)
+	full := AuditLogPath
+	if full == "" {
+		var err error
+		full, err = resolveInSandbox(SandboxRoot, auditLogRelativePath)
+		if err != nil {
+			return nil, fmt.Errorf("query_audit_log: %w", err)
+		}
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -391,6 +425,11 @@ func handleRunTests(ctx context.Context, params json.RawMessage) (interface{}, e
 	goBin := goBinaryPath()
 	cmd := exec.CommandContext(ctx, goBin, "test", p.Package)
 	cmd.Dir = SandboxRoot
+	// Later entries win. Overriding GOFLAGS drops any inherited -toolexec
+	// or -exec, GOTOOLCHAIN=local stops a go.mod written by an agent from
+	// downloading a different toolchain, and GOPROXY=off keeps the test
+	// run from fetching modules.
+	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=readonly", "GOTOOLCHAIN=local", "GOPROXY=off", "GOWORK=off")
 
 	output, runErr := cmd.CombinedOutput()
 
